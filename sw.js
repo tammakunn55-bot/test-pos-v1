@@ -1,5 +1,5 @@
 "use strict";
-const CACHE_NAME = "smart-pos-shell-v1.6.8-noshift";
+const CACHE_NAME = "smart-pos-shell-v1.6.9-noaudit-buttons";
 const SHELL = [
   "./",
   "./index.html",
