@@ -35,7 +35,7 @@ async function forceShowLogin(openDbCfg = false) {
 }
 
 // ===== ข้อมูลหลัก =====
-let G = new Map(), S = [], SK = [], BC = new Map(), CATS = [], PC = new Map(), PL = new Map(), ME = null, canEdit = false, canMgr = false, DBV = null, AUDIT = null, SKM = new Map(), PW = [];
+let G = new Map(), S = [], SK = [], BC = new Map(), CATS = [], PC = new Map(), PL = new Map(), ME = null, canEdit = false, canMgr = false, DBV = null, SKM = new Map(), PW = [];
 let lastSharedRefreshAt = 0, sharedRefreshInFlight = false, deviceHeartbeatTimer = null, devicePresenceBusy = false;
 const SHARED_REFRESH_MIN_MS = 60000, DEVICE_HEARTBEAT_MIN_MS = 60000, DEVICE_STATUS_MIN_MS = 300000;
 // Device identity and timestamps are local to this browser/device. They are not
@@ -133,8 +133,6 @@ function build(c) {
   });
   SK = S.filter(s => s.units.length && s.active);
   SKM = new Map(SK.map(s => [s.id, s]));
-  AUDIT = POSProductAudit.analyze({ skus: S, productCategories: PC, categoryCount: CATS.length });
-  S.forEach(s => { s.audit = AUDIT.byId.get(s.id) || []; s.auditFix = s.audit.some(t => POSProductAudit.TYPES[t].level !== "info"); });
   const actPt = c.pt.filter(p => p.active !== false);
   PL = new Map(actPt.filter(p => p.kind === "CUSTOMER").map(p => [`${p.name} (#${p.id.slice(0, 4)})`, p.id]));
   SUPS = actPt.filter(p => p.kind === "SUPPLIER"); PN = new Map(c.pt.map(p => [p.id, p.name]));
@@ -146,7 +144,6 @@ function build(c) {
   const sc = $("#scat").value || ls.get("scat", "");
   $("#scat").innerHTML = '<option value="">สินค้าทั้งหมด</option>' + CATS.map(x => `<option value="${x.id}">${esc(x.name)}</option>`).join("") + '<option value="__none__">ยังไม่มีหมวดหมู่</option>';
   $("#scat").value = [...$("#scat").options].some(o => o.value === sc) ? sc : "";
-  auditUi();
 }
 let catalogLoadInFlight = null;
 async function load() {
@@ -475,8 +472,7 @@ const PCHIPS = [
   { id: "out", label: "หมด", warn: 1, test: s => s.stock <= 0, set: () => ["", "out"] },
   { id: "low", label: "ใกล้หมด", warn: 1, test: s => s.min > 0 && s.stock > 0 && s.stock <= s.min, set: () => ["", "low"] },
   { id: "neg", label: "ติดลบ", warn: 1, test: s => s.stock < 0, set: () => ["", "neg"] },
-  { id: "noimg", label: "ไม่มีรูป", test: s => !hasImg(s), set: () => ["no", ""] },
-  { id: "fix", label: "ควรแก้ไข", warn: 1, test: s => s.auditFix, set: () => ["audit:fix", ""] }
+  { id: "noimg", label: "ไม่มีรูป", test: s => !hasImg(s), set: () => ["no", ""] }
 ];
 function pChips() {
   const box = $("#pstat"); if (!box) return;
@@ -494,7 +490,7 @@ function pApply(prune) {
   const cb = $("#pclean");
   if (cb) {
     cb.style.display = impCount > 0 ? "" : "none";
-    cb.textContent = `ล้างสินค้าซ้ำ (${impCount})`;
+    cb.textContent = `ล้างรายการ IMP (${impCount})`;
   }
   const ca = $("#pclearall"); if (ca) ca.style.display = isOwner() && S.length ? "" : "none";
   const pinCard = $("#pin-card"); if (pinCard) pinCard.style.display = isOwner() ? "" : "none";
@@ -510,11 +506,10 @@ function pApply(prune) {
 }
 function pRow(s) {
   const stt = stockState(s), isSel = psel.has(s.id), u0 = s.units[0], extra = s.units.length > 1 ? s.units.length - 1 : 0;
-  const warnTitle = s.auditFix ? esc(s.audit.filter(t => POSProductAudit.TYPES[t].level !== "info").map(t => POSProductAudit.TYPES[t].label).join(", ")) : "";
-  const tags = (s.active === false ? '<span class="tag low">ปิดใช้งาน</span>' : "") + (s.isDup ? '<span class="tag low">ชื่อซ้ำ</span>' : "") + auditTags(s).replace(/^ /, "");
-  const meta = `${esc(s.code)}${s.v ? " · " + esc(s.v) : ""}${s.active === false ? " · ปิดใช้งาน" : ""}${s.auditFix ? ` · <span class="low">⚠ ต้องตรวจ</span>` : ""}`;
+  const tags = (s.active === false ? '<span class="tag low">ปิดใช้งาน</span>' : "") + (s.isDup ? '<span class="tag low">ชื่อซ้ำ</span>' : "");
+  const meta = `${esc(s.code)}${s.v ? " · " + esc(s.v) : ""}${s.active === false ? " · ปิดใช้งาน" : ""}`;
   const stockTxt = stt && s.active !== false ? `<span class="tag st-${stt.k}">${stt.t}</span>` : "";
-  return `<div class="rw ${isSel ? "s" : ""}${curEdit === s.id ? " cur" : ""}${s.active === false ? " inactive" : ""}" data-id="${s.id}" role="row" tabindex="0" aria-selected="${isSel}"><input type="checkbox" data-k="${s.id}" ${isSel ? "checked" : ""} aria-label="เลือก ${esc(s.code)}"><span class="c-th">${rowThumb(s)}</span><span class="c-code">${POSProductSearch.highlight(s.code, PW, esc)}</span><span class="c-name"><b title="${esc(s.name)}">${POSProductSearch.highlight(s.name, PW, esc)}${s.auditFix ? ` <span class="low" title="${warnTitle}">⚠</span>` : ""}</b><span class="tags">${tags}</span></span><span class="c-var">${POSProductSearch.highlight(s.v, PW, esc) || '<span class="m">—</span>'}</span><span class="c-meta">${meta}</span><span class="c-price r"><b>${fmt(u0?.p || 0)}</b>${extra ? `<small>+${extra} หน่วย</small>` : `<small>/${esc(u0?.n || s.unit)}</small>`}</span><span class="c-stock r"><b class="${stt && stt.k !== "low" ? "low" : ""}">${nf(s.stock)}</b>${stockTxt || `<small>${esc(s.unit)}</small>`}</span></div>`;
+  return `<div class="rw ${isSel ? "s" : ""}${curEdit === s.id ? " cur" : ""}${s.active === false ? " inactive" : ""}" data-id="${s.id}" role="row" tabindex="0" aria-selected="${isSel}"><input type="checkbox" data-k="${s.id}" ${isSel ? "checked" : ""} aria-label="เลือก ${esc(s.code)}"><span class="c-th">${rowThumb(s)}</span><span class="c-code">${POSProductSearch.highlight(s.code, PW, esc)}</span><span class="c-name"><b title="${esc(s.name)}">${POSProductSearch.highlight(s.name, PW, esc)}</b><span class="tags">${tags}</span></span><span class="c-var">${POSProductSearch.highlight(s.v, PW, esc) || '<span class="m">—</span>'}</span><span class="c-meta">${meta}</span><span class="c-price r"><b>${fmt(u0?.p || 0)}</b>${extra ? `<small>+${extra} หน่วย</small>` : `<small>/${esc(u0?.n || s.unit)}</small>`}</span><span class="c-stock r"><b class="${stt && stt.k !== "low" ? "low" : ""}">${nf(s.stock)}</b>${stockTxt || `<small>${esc(s.unit)}</small>`}</span></div>`;
 }
 function pPaint() {
   const v = $("#vp"), a = Math.max(0, Math.floor(v.scrollTop / RH) - 6), b = Math.min(rows.length, Math.ceil((v.scrollTop + v.clientHeight) / RH) + 6);
@@ -554,99 +549,20 @@ $("#pclean").onclick = async () => {
     toast("ลบไม่สำเร็จ: " + (e.message || e));
   } finally {
     b.disabled = false;
-    b.textContent = "ล้างสินค้าซ้ำ";
+    b.textContent = `ล้างรายการ IMP (${S.filter(s => s.isImp).length})`;
   }
 };
 // ===== ตรวจสอบข้อมูลสินค้า =====
 function isOwner() { return !!ME && String(ME.role || "").toUpperCase() === "OWNER"; }
-function auditTags(s) {
-  if (!String($("#pim").value).startsWith("audit:") || !s.audit) return "";
-  return s.audit.map(t => ` <span class="tag ${POSProductAudit.TYPES[t].level === "info" ? "" : "low"}">${esc(POSProductAudit.TYPES[t].label)}</span>`).join("");
-}
-function auditUi() {
-  if (!AUDIT) return;
-  const btn = $("#paudit"), sel = $("#pim"), cur = sel.value;
-  btn.textContent = AUDIT.flagged ? `ตรวจสอบข้อมูล (${nf(AUDIT.flagged)})` : "ตรวจสอบข้อมูล ✓";
-  btn.className = AUDIT.errors ? "bad" : "";
-  const old = sel.querySelector("#pim-audit"); if (old) old.remove();
-  const og = document.createElement("optgroup"); og.id = "pim-audit"; og.label = "ตรวจสอบข้อมูล";
-  const opts = [["audit:fix", `ทุกรายการที่ควรแก้ (${nf(AUDIT.flagged)})`]]
-    .concat(POSProductAudit.ORDER.filter(t => AUDIT.counts[t]).map(t => [`audit:${t}`, `${POSProductAudit.TYPES[t].label} (${nf(AUDIT.counts[t])})`]));
-  og.innerHTML = opts.map(([v, l]) => `<option value="${v}">${esc(l)}</option>`).join("");
-  sel.appendChild(og);
-  sel.value = [...sel.options].some(o => o.value === cur) ? cur : "";
-  if ($("#auditp").style.display !== "none") auditPanel();
-}
-function auditPanel() {
-  const box = $("#auditp"), T = POSProductAudit.TYPES, A = AUDIT, lvl = { error: "ต้องแก้", warn: "ควรตรวจ", info: "ข้อมูลเสริม" };
-  const rows = POSProductAudit.ORDER.filter(t => A.counts[t]).map(t => {
-    const extra = t === "NAME_SPACE" ? `<button data-act="fixspace" ${canEdit ? "" : "disabled"}>แก้อัตโนมัติ</button>`
-      : t === "IMP_JUNK" ? `<button class="bad" data-act="cleanimp" ${canEdit ? "" : "disabled"}>ล้างสินค้าซ้ำ (IMP)</button>`
-      : t === "NO_COST" || t === "NO_PRICE" ? `<button data-act="fill" ${canEdit ? "" : "disabled"}>เติมทุน/ราคาอัตโนมัติ</button>`
-      : t === "NAME_HAS_VARIANT" ? `<button data-act="regroup" ${canEdit ? "" : "disabled"}>จัดกลุ่มตามชื่อ</button>` : "";
-    return `<div style="padding:8px 0;border-top:1px solid var(--line)"><div class="row" style="align-items:center;gap:8px"><span class="tag ${T[t].level === "info" ? "" : "low"}">${lvl[T[t].level]}</span><b style="flex:1">${esc(T[t].label)} · ${nf(A.counts[t])}</b><button data-act="view" data-t="${t}">ดูรายการ</button>${extra}</div><div class="m sm">${esc(T[t].hint)}</div></div>`;
-  }).join("");
-  box.innerHTML = `<h2>ตรวจสอบข้อมูลสินค้า</h2>
-  <p class="m sm">ตรวจ ${nf(A.total)} รายการ · ควรแก้ ${nf(A.flagged)} รายการ (จุดที่ต้องแก้ ${nf(A.errors)}) · กด "ดูรายการ" แล้วแตะแถวสินค้าเพื่อแก้ไข ตรวจใหม่อัตโนมัติหลังบันทึก</p>
-  ${rows || '<p class="m">ไม่พบปัญหาในข้อมูลสินค้า ✓</p>'}
-  <div class="row" style="margin-top:10px"><button class="pri" data-act="viewfix" ${A.flagged ? "" : "disabled"}>ดูทุกรายการที่ควรแก้</button><button class="pri" data-act="health">ตรวจสุขภาพและแก้ไขอัตโนมัติ</button><button data-act="regroup" ${canEdit ? "" : "disabled"}>จัดกลุ่มตามชื่อ</button><button data-act="ledger">ตรวจสต็อกเทียบบัญชีเคลื่อนไหว</button><button data-act="csv">ส่งออกรายงานปัญหา CSV</button><button data-act="close">ปิด</button></div>
-  <div id="audit-out" style="margin-top:8px"></div>`;
-}
-function auditView(type) {
-  $("#pim").value = type; if ($("#pim").value !== type) return toast("ไม่พบรายการในหมวดนี้");
-  $("#auditp").style.display = "none"; pApply(); $("#vp").scrollIntoView({ behavior: "smooth", block: "start" });
-  toast("แตะแถวสินค้าเพื่อแก้ไข");
-}
-function healthPanel() {
-  const out = $("#audit-out"), C = AUDIT.counts, T = POSProductAudit.TYPES;
-  const step = (n, title, count, desc, act, btn) => `<div class="card" style="padding:10px;margin:8px 0"><div class="row" style="justify-content:space-between;gap:8px;align-items:center"><div><b>${n}. ${title}</b> ${count ? `<span class="tag">${nf(count)} รายการ</span>` : '<span class="ok">✓ ปกติ</span>'}<div class="m sm">${desc}</div></div><button data-act="${act}" ${canEdit ? "" : "disabled"}>${btn}</button></div></div>`;
-  const manual = ["NEG_STOCK", "DUP_BARCODE", "LOSS_PRICE", "BAD_BARCODE", "DUP_NAME", "NO_UNIT", "NO_NAME"].filter(t => C[t])
-    .map(t => `<button data-act="view" data-t="${t}">${esc(T[t].label)} (${nf(C[t])})</button>`).join(" ");
-  out.innerHTML = `<div class="card" style="padding:10px;margin-top:10px">
-    <h3>ตรวจสุขภาพข้อมูลสินค้า</h3>
-    <p class="m sm">ทำตามลำดับ 1 → 4 ทุกขั้นมีตัวอย่างให้ตรวจก่อนบันทึก และดาวน์โหลด CSV สำรองก่อนเปลี่ยนข้อมูล ขั้นที่ 4 ควรทำเป็นขั้นสุดท้ายเพราะเปลี่ยนรหัสสินค้า</p>
-    ${step(1, "ล้างช่องว่าง/อักขระซ่อนในชื่อ", C.NAME_SPACE, "ตัดช่องว่างซ้อน/หน้า-หลัง และอักขระมองไม่เห็น", "fixspace", "แก้อัตโนมัติ")}
-    ${step(2, "จัดกลุ่มตามชื่อ", C.NAME_HAS_VARIANT, "ชื่อกลุ่มไม่มีขนาด/ยี่ห้อต่อท้าย สินค้าชื่อเดียวกันรวมเป็นกลุ่มเดียว", "regroup", "จัดกลุ่มตามชื่อ")}
-    ${step(3, "เติมต้นทุน/ราคาขายที่เป็น 0", (C.NO_COST || 0) + (C.NO_PRICE || 0), "ไม่มีทุน → ทุน = 80% ของราคาขาย · ไม่มีราคาขาย → ทุน + 30% (ไม่ทับค่าที่มีอยู่แล้ว)", "fill", "เติมทุน/ราคา")}
-    ${step(4, "เรียงตามตัวอักษรแล้วรันรหัสใหม่", 0, "เรียงกลุ่ม ก–ฮ / A–Z รหัสกลุ่ม G0001… และรหัสสินค้า = รหัสกลุ่ม + ลำดับขนาด (เล็กไปใหญ่)", "alpha", "เรียงและรันรหัส")}
-    ${manual ? `<p class="m sm">ต้องตรวจเอง (ระบบไม่เดาให้ เพราะแก้ผิดกระทบเงิน/สต็อก): ${manual}</p>` : ""}
-  </div>`;
-}
-const money = v => Number(v || 0).toLocaleString("th-TH", { maximumFractionDigits: 2 });
-function fillPanel() {
-  const out = $("#audit-out"), round = !!($("#fill-round") && $("#fill-round").checked);
-  const plan = POSProductHealth.planFill(S, { roundPrice: round }), st = plan.stats;
-  window.POSFillPlan = plan;
-  const rows = plan.items.slice(0, 40).map(i => `<tr><td>${esc(i.code)}</td><td>${esc(i.name)} ${esc(i.variant)}</td><td class="r">${i.cost != null ? `${money(i.oldCost)} → <b>${money(i.cost)}</b>` : "—"}</td><td class="m">${i.units.map(u => `${esc(u.name)}: ${money(u.oldPrice)} → <b>${money(u.price)}</b>`).join("<br>") || "—"}</td></tr>`).join("");
-  out.innerHTML = `<div class="card" style="padding:10px;margin-top:10px">
-    <h3>เติมต้นทุน/ราคาขายที่เป็น 0</h3>
-    <p class="m sm">ไม่มีต้นทุน → ต้นทุน = 80% ของราคาขาย (ต่อหน่วยฐาน) · ไม่มีราคาขาย → ต้นทุน × ขนาดหน่วย + 30% ระบบเติมเฉพาะช่องที่ยังเป็น 0 ไม่ทับค่าที่กรอกไว้ ต้นทุนที่เติมเป็นค่าประมาณ รายงานกำไรจากสินค้านี้ต่อจากนี้จะอิงค่านั้น ควรไล่แก้เป็นต้นทุนจริงเมื่อรับสินค้าครั้งถัดไป</p>
-    <label class="m sm"><input type="checkbox" id="fill-round" ${round ? "checked" : ""}> ปัดราคาขายที่เติมเป็นบาทเต็ม</label>
-    ${plan.items.length ? `<p><b>เติมทุน ${nf(st.cost)} รายการ · เติมราคา ${nf(st.price)} หน่วย</b> (${nf(st.skus)} สินค้า)</p>
-    <div style="overflow:auto;max-height:280px"><table class="lt"><thead><tr><th>รหัส</th><th>สินค้า</th><th>ต้นทุน</th><th>ราคาขาย</th></tr></thead><tbody>${rows}</tbody></table></div>${plan.items.length > 40 ? `<p class="m sm">แสดง 40 จาก ${nf(plan.items.length)} รายการ</p>` : ""}` : '<p class="m">ไม่มีรายการที่เติมอัตโนมัติได้ ✓</p>'}
-    ${plan.skipped.length ? `<p class="low sm"><b>ต้องกรอกเอง ${nf(plan.skipped.length)} รายการ (ข้อมูลไม่พอให้คำนวณ):</b><br>${plan.skipped.slice(0, 15).map(x => `${esc(x.code)} ${esc(x.name)} ${esc(x.variant || "")} — ${esc(x.reason)}`).join("<br>")}</p>` : ""}
-    <button class="bad" id="fill-apply" ${canEdit && plan.items.length ? "" : "disabled"}>ยืนยันเติมทุน/ราคา ${nf(st.skus)} สินค้า</button>
-  </div>`;
-  $("#fill-round").onchange = fillPanel;
-  $("#fill-apply")?.addEventListener("click", applyFill);
-}
-async function applyFill() {
-  const plan = window.POSFillPlan; if (!plan || !canEdit || !plan.items.length) return toast("ไม่มีสิทธิ์หรือไม่มีแผน");
-  if (!confirm(`เติมต้นทุน ${nf(plan.stats.cost)} รายการ และราคาขาย ${nf(plan.stats.price)} หน่วย?\nระบบเติมเฉพาะช่องที่ยังเป็น 0 และดาวน์โหลด CSV สำรองก่อน`)) return;
-  const b = $("#fill-apply"); if (b) b.disabled = true;
-  exportProductsCsv("products_backup_before_fill_"); await new Promise(r => setTimeout(r, 800));
-  const total = { cost_filled: 0, prices_filled: 0 }; let failed = "";
-  for (let i = 0; i < plan.items.length; i += 300) {
-    toast(`กำลังเติม ${nf(Math.min(i + 300, plan.items.length))}/${nf(plan.items.length)}`);
-    const { data, error } = await POSApi.rpc("fill_missing_cost_price", { p_plan: plan.items.slice(i, i + 300).map(x => ({ sku: x.id, cost: x.cost, units: x.units.map(u => ({ id: u.id, price: u.price })) })) });
-    if (error) { failed = error.message; break; }
-    total.cost_filled += Number(data.cost_filled || 0); total.prices_filled += Number(data.prices_filled || 0);
-  }
-  window.POSFillPlan = null; await load(); fillPanel();
-  toast(failed ? "เติมไม่สำเร็จ (ต้องรัน db/migrations/health-fix-recode-1.2.2.sql): " + failed : `เติมต้นทุน ${nf(total.cost_filled)} · ราคา ${nf(total.prices_filled)} หน่วย`);
+// ===== จัดกลุ่มและเรียงรหัสสินค้า (ขนาดต่างๆ ของสินค้าเดียวกันอยู่กลุ่มเดียว รหัสเรียงต่อกัน) =====
+function groupToolsPanel() {
+  $("#grouptools").innerHTML = `<h2>จัดกลุ่มและเรียงรหัสสินค้า</h2>
+  <p class="m sm">ทำตามลำดับ 1 → 2 ขั้น 1 รวมสินค้าชื่อเดียวกันต่างขนาดเป็นกลุ่มเดียว (ใช้ช่อง "ยี่ห้อ/สี/ขนาด" ตัดขนาดออกจากชื่อ) ขั้น 2 ให้รหัสเรียงต่อกันในกลุ่ม เช่น G0012-01, G0012-02, G0012-03 ทุกขั้นมีตัวอย่างให้ตรวจก่อนยืนยัน และดาวน์โหลด CSV สำรองให้อัตโนมัติ</p>
+  <div class="row"><button class="pri" data-act="regroup" ${canEdit ? "" : "disabled"}>1. จัดกลุ่มตามชื่อ</button><button class="pri" data-act="alpha" ${canEdit ? "" : "disabled"}>2. เรียงและรันรหัสใหม่</button><button data-act="close">ปิด</button></div>
+  <div id="gt-out" style="margin-top:8px"></div>`;
 }
 function alphaPanel() {
-  const out = $("#audit-out"), plan = POSProductHealth.alphaPlan([...G.values()], S);
+  const out = $("#gt-out"), plan = POSProductHealth.alphaPlan([...G.values()], S);
   window.POSAlphaPlan = plan;
   const rows = plan.rows.slice(0, 40).map(r => `<tr><td><b>${esc(r.name)}</b></td><td>${esc(r.oldCode)} → <b>${esc(r.newCode)}</b></td><td class="r">${nf(r.count)}</td><td>${r.count ? `${esc(r.newCode)}01${r.count > 1 ? "–" + String(r.count).padStart(2, "0") : ""}` : "—"}</td></tr>`).join("");
   out.innerHTML = `<div class="card" style="padding:10px;margin-top:10px">
@@ -673,7 +589,7 @@ async function applyAlpha() {
   } catch (e) { toast("รันรหัสไม่สำเร็จ (ต้องรัน db/migrations/health-fix-recode-1.2.2.sql): " + (e.message || e)); if (b) b.disabled = false; }
 }
 function regroupPanel() {
-  const out = $("#audit-out"), plan = POSProductRegroup.plan(S, G), st = plan.stats;
+  const out = $("#gt-out"), plan = POSProductRegroup.plan(S, G), st = plan.stats;
   window.POSRegroupPlan = plan;
   const rows = plan.items.slice(0, 40).map(i => `<tr><td><b>${esc(i.name)}</b>${i.rename ? ' <span class="tag">เปลี่ยนชื่อ</span>' : ""}</td><td class="r">${nf(i.count)}</td><td class="m">${i.sample.map(esc).join("<br>")}</td></tr>`).join("");
   out.innerHTML = `<div class="card" style="padding:10px;margin-top:10px">
@@ -704,44 +620,14 @@ async function applyRegroup() {
   if (failed) toast("จัดกลุ่มไม่สำเร็จ (ต้องรัน db/migrations/regroup-by-name-1.2.1.sql): " + failed);
   else toast(`จัดกลุ่มแล้ว ${nf(total.items)} กลุ่ม · ย้าย ${nf(total.moved)} รายการ · ลบกลุ่มว่าง ${nf(total.groups_removed)}`);
 }
-async function auditLedger() {
-  const out = $("#audit-out"); out.textContent = "กำลังตรวจ...";
-  const { data, error } = await POSApi.from("stock_check").select("id,code,stock,ledger").limit(200);
-  if (error) { out.textContent = "ตรวจไม่ได้: " + error.message; return; }
-  if (!data.length) { out.innerHTML = '<span class="m">สต็อกตรงกับบัญชีเคลื่อนไหวทุกรายการ ✓</span>'; return; }
-  const by = new Map(S.map(x => [x.id, x]));
-  out.innerHTML = `<p class="m sm">พบ ${nf(data.length)}${data.length === 200 ? "+" : ""} รายการที่สต็อกไม่ตรงกับบัญชีเคลื่อนไหว แตะแถวเพื่อเปิดหน้าแก้ไข แล้วใช้ "ปรับสต็อก"</p>` +
-    data.map(r => `<div class="row" data-edit="${r.id}" style="gap:10px;padding:6px 0;border-top:1px solid var(--line);cursor:pointer"><span>${esc(r.code)}</span><span style="flex:1">${esc((by.get(r.id) || {}).name || "")}</span><span>สต็อก ${nf(r.stock)} / บัญชี ${nf(r.ledger)}</span></div>`).join("");
-}
-async function auditFixSpaces() {
-  if (!canEdit) return toast("ไม่มีสิทธิ์แก้ไข");
-  const fx = POSProductAudit.spaceFixes(S), total = fx.groups.length + fx.variants.length;
-  if (!total) return toast("ไม่พบช่องว่างที่ต้องแก้");
-  if (!confirm(`แก้ช่องว่างเกิน/อักขระซ่อนอัตโนมัติ\n• ชื่อกลุ่ม ${nf(fx.groups.length)} กลุ่ม\n• ยี่ห้อ/สี/ขนาด ${nf(fx.variants.length)} รายการ\nแก้เฉพาะช่องว่าง ตัวอักษรอื่นไม่เปลี่ยน ดำเนินการต่อหรือไม่?`)) return;
-  const jobs = [...fx.groups.map(g => () => POSApi.from("products").update({ name: g.name }).eq("id", g.id)),
-    ...fx.variants.map(v => () => POSApi.from("skus").update({ variant: v.variant }).eq("id", v.id))];
-  let done = 0, fail = 0;
-  for (let i = 0; i < jobs.length; i += 10) {
-    (await Promise.all(jobs.slice(i, i + 10).map(job => job()))).forEach(r => { if (r.error) fail++; else done++; });
-  }
-  toast(fail ? `แก้แล้ว ${nf(done)} รายการ ไม่สำเร็จ ${nf(fail)}` : `แก้ช่องว่างแล้ว ${nf(done)} รายการ`);
-  await load();
-}
-function auditCsv() {
-  const T = POSProductAudit.TYPES, lines = [["รหัสสินค้า", "ชื่อสินค้า", "ยี่ห้อ/สี/ขนาด", "บาร์โค้ด", "ต้นทุน", "ราคาขาย", "คงเหลือ", "ปัญหาที่พบ"].join(",")];
-  S.filter(x => x.audit && x.audit.length).forEach(x => lines.push([x.code, x.name, x.v, x.bc, x.cost, x.units[0]?.p || 0, x.stock, x.audit.map(t => T[t].label).join(" | ")].map(csvCell).join(",")));
-  if (lines.length === 1) return toast("ไม่พบปัญหาให้ส่งออก");
-  downloadCsv(`product_audit_${dstr(new Date())}.csv`, lines);
-}
-$("#paudit").onclick = () => {
-  const box = $("#auditp"); if (!AUDIT) return toast("ยังไม่มีข้อมูลสินค้า");
-  if (box.style.display === "none") { auditPanel(); box.style.display = ""; box.scrollIntoView({ behavior: "smooth", block: "nearest" }); } else box.style.display = "none";
+
+$("#pgroup").onclick = () => {
+  const box = $("#grouptools");
+  if (box.style.display === "none") { groupToolsPanel(); box.style.display = ""; box.scrollIntoView({ behavior: "smooth", block: "nearest" }); } else box.style.display = "none";
 };
-$("#auditp").addEventListener("click", e => {
-  const ed = e.target.closest("[data-edit]"); if (ed) { edit(ed.dataset.edit); return; }
+$("#grouptools").addEventListener("click", e => {
   const b = e.target.closest("button[data-act]"); if (!b) return;
-  ({ view: () => auditView("audit:" + b.dataset.t), viewfix: () => auditView("audit:fix"), ledger: auditLedger,
-    fixspace: auditFixSpaces, regroup: regroupPanel, health: healthPanel, fill: fillPanel, alpha: alphaPanel, csv: auditCsv, cleanimp: () => $("#pclean").click(), close: () => { $("#auditp").style.display = "none"; } })[b.dataset.act]?.();
+  ({ regroup: regroupPanel, alpha: alphaPanel, close: () => { $("#grouptools").style.display = "none"; } })[b.dataset.act]?.();
 });
 
 // ===== PIN ลบสินค้ารวมประวัติ (เฉพาะเจ้าของ) =====
@@ -1212,13 +1098,6 @@ function closeEdit(force) {
   if (!force && editDirty && !confirm("มีการแก้ไขที่ยังไม่บันทึก ต้องการปิดโดยไม่บันทึกใช่หรือไม่?")) return false;
   $("#dr").classList.remove("on"); editDirty = false; curEdit = null; pPaint(); return true;
 }
-function auditIssuesHtml(s) {
-  const T = POSProductAudit.TYPES, found = (s.audit || []);
-  if (s.active === false) return '<div class="dr-issues m">สินค้านี้ปิดใช้งานอยู่ จึงไม่ถูกนับในการตรวจสอบข้อมูล (เปิดใช้งานเพื่อตรวจ)</div>';
-  if (!found.length) return '<div class="dr-issues" style="border-left-color:var(--ok)">✓ ไม่พบปัญหาข้อมูลของสินค้านี้</div>';
-  const hasErr = found.some(t => T[t].level === "error");
-  return `<div class="dr-issues${hasErr ? " err" : ""}"><b>ผลตรวจสอบ</b>${found.map(t => `<div><span class="tag ${T[t].level === "info" ? "" : "low"}">${esc(T[t].label)}</span> <span class="m">${esc(T[t].hint)}</span></div>`).join("")}</div>`;
-}
 function edit(id, fromNav) {
   const s = S.find(x => x.id === id); if (!s) return;
   if (!fromNav && curEdit && curEdit !== id && editDirty && !confirm("มีการแก้ไขที่ยังไม่บันทึก ต้องการเปิดสินค้าอื่นโดยไม่บันทึกใช่หรือไม่?")) return;
@@ -1227,7 +1106,6 @@ function edit(id, fromNav) {
   curEdit = id; editDirty = false;
   $("#dr").innerHTML = `<div class="dr-nav"><button id="e_prev" type="button" ${prev ? "" : "disabled"} aria-label="สินค้าก่อนหน้า">‹ ก่อนหน้า</button><span class="sp">${idx >= 0 ? `${nf(idx + 1)} / ${nf(rows.length)} ตามตัวกรอง` : "ไม่อยู่ในตัวกรองปัจจุบัน"}</span><button id="e_next" type="button" ${next ? "" : "disabled"} aria-label="สินค้าถัดไป">ถัดไป ›</button></div>
   <h2>${esc(s.code)} ${s.active === false ? '<span class="tag low">ปิดใช้งาน</span>' : ""}</h2><div class="m">กลุ่ม ${esc(s.gcode)} · สต็อก <b class="${stt && stt.k !== "low" ? "low" : ""}">${nf(s.stock)}</b> ${esc(s.unit)}${stt ? ` <span class="tag st-${stt.k}">${stt.t}</span>` : ""}${s.img && !isUrl(s.img) ? ` · อ้างอิงรูปเดิม: <b>${esc(s.img)}</b>` : ""}</div>
-  ${auditIssuesHtml(s)}
   <div class="row"><button id="e_addvar" ${ro}>+ เพิ่มขนาด/แบบในกลุ่มนี้</button></div><label>ชื่อกลุ่ม (มีผลกับทุกตัวในกลุ่ม)</label><input id="e_g" value="${esc(s.name)}" ${ro}>
   <label>รูปกลุ่ม (ใช้ร่วมกันทุกตัวในกลุ่ม)</label><div style="display:flex;gap:10px;align-items:center"><img id="pv" src="${isUrl(s.img) ? esc(s.img) : ""}" alt="" class="th" style="width:72px;height:72px" onerror="this.style.visibility='hidden'"><div style="flex:1"><input type="file" id="imgf" accept="image/*" ${ro}><div class="m sm" id="imgs"></div></div></div>
   <label>ยี่ห้อ/สี/ขนาด</label><input id="e_v" value="${esc(s.v)}" ${ro}><label>บาร์โค้ด</label><input id="e_b" value="${esc(s.bc)}" inputmode="numeric" ${ro}>
