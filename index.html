@@ -62,8 +62,8 @@
   <button class="pri" id="padd">+ เพิ่มสินค้า</button>
   <button id="pimp">นำเข้าไฟล์ / รูปภาพ</button>
   <button id="pexp">ส่งออก CSV</button>
-  <button class="bad" id="pclean" style="display:none">ล้างสินค้าซ้ำ (IMP)</button>
-  <button id="paudit" type="button">ตรวจสอบข้อมูล</button>
+  <button class="bad" id="pclean" style="display:none">ล้างรายการ IMP</button>
+  <button id="pgroup" type="button">จัดกลุ่ม/เรียงรหัส</button>
   <button class="bad" id="pclearall" type="button" style="display:none">ล้างสินค้าทั้งหมด</button>
   <input id="pq" type="search" placeholder="ค้นหาชื่อ รหัส บาร์โค้ด" aria-label="ค้นหา">
   <input id="pg" list="gl" placeholder="กลุ่ม (รหัส/ชื่อ)" aria-label="กรองกลุ่ม" style="width:130px"><datalist id="gl"></datalist>
@@ -80,7 +80,7 @@
   <button id="pclr" type="button" style="display:none">ล้างตัวกรอง</button>
  </div>
  <div class="pstat" id="pstat" role="group" aria-label="ทางลัดตัวกรองสินค้า"></div>
- <section class="card" id="auditp" style="display:none" aria-live="polite"></section>
+ <section class="card" id="grouptools" style="display:none" aria-live="polite"></section>
  <div class="selbar" id="sel"><b id="sn"></b>
   <button class="pri" id="bgrid" type="button">แก้ไขหลายรายการ</button><button id="bset" type="button">ตั้งค่าพร้อมกัน</button><button id="bunit" type="button">เพิ่มหน่วยแบ่งขาย</button><button id="bvar" type="button">เพิ่มขนาด/แบบในกลุ่ม</button><button id="bgrp" type="button">เลือกทั้งกลุ่ม</button>
   <span style="flex-basis:100%;height:0"></span><input id="gt" list="gl" placeholder="รหัส/ชื่อกลุ่มปลายทาง หรือชื่อกลุ่มใหม่" aria-label="กลุ่มปลายทาง">
@@ -181,7 +181,6 @@
 <script src="./src/features/products/product-images.js"></script>
 <script src="./src/features/products/product-regroup.js"></script>
 <script src="./src/features/products/product-health.js"></script>
-<script src="./src/features/products/product-audit.js"></script>
 <script src="./src/features/products/product-bulk.js"></script>
 <script src="./src/features/products/product-bulk-ui.js"></script>
 <script src="./src/features/products/product-picker.js"></script>
@@ -189,7 +188,6 @@
 <script src="./src/features/products/product-import.js"></script>
 <script src="./src/features/products/product-owner-tools.js"></script>
 <script src="./src/features/products/product-maintenance-ui.js"></script>
-<script src="./src/features/products/product-audit-ui.js"></script>
 <script src="./src/features/inventory/inventory-core.js"></script>
 <script src="./src/features/receiving/receiving.js"></script>
 <script src="./src/features/finance/finance.js"></script>
