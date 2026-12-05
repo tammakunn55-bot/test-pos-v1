@@ -589,7 +589,7 @@ function auditPanel() {
   box.innerHTML = `<h2>ตรวจสอบข้อมูลสินค้า</h2>
   <p class="m sm">ตรวจ ${nf(A.total)} รายการ · ควรแก้ ${nf(A.flagged)} รายการ (จุดที่ต้องแก้ ${nf(A.errors)}) · กด "ดูรายการ" แล้วแตะแถวสินค้าเพื่อแก้ไข ตรวจใหม่อัตโนมัติหลังบันทึก</p>
   ${rows || '<p class="m">ไม่พบปัญหาในข้อมูลสินค้า ✓</p>'}
-  <div class="row" style="margin-top:10px"><button class="pri" data-act="viewfix" ${A.flagged ? "" : "disabled"}>ดูทุกรายการที่ควรแก้</button><button class="pri" data-act="health">ตรวจสุขภาพและแก้ไขอัตโนมัติ</button><button data-act="regroup" ${canEdit ? "" : "disabled"}>จัดกลุ่มตามชื่อ</button><button data-act="dbcheck">ตรวจฐานข้อมูลจริง</button><button data-act="ledger">ตรวจสต็อกเทียบบัญชีเคลื่อนไหว</button><button data-act="recode" ${canEdit ? "" : "disabled"}>จัดรหัสสินค้าใหม่</button><button data-act="csv">ส่งออกรายงานปัญหา CSV</button><button data-act="close">ปิด</button></div>
+  <div class="row" style="margin-top:10px"><button class="pri" data-act="viewfix" ${A.flagged ? "" : "disabled"}>ดูทุกรายการที่ควรแก้</button><button class="pri" data-act="health">ตรวจสุขภาพและแก้ไขอัตโนมัติ</button><button data-act="regroup" ${canEdit ? "" : "disabled"}>จัดกลุ่มตามชื่อ</button><button data-act="ledger">ตรวจสต็อกเทียบบัญชีเคลื่อนไหว</button><button data-act="csv">ส่งออกรายงานปัญหา CSV</button><button data-act="close">ปิด</button></div>
   <div id="audit-out" style="margin-top:8px"></div>`;
 }
 function auditView(type) {
@@ -610,7 +610,6 @@ function healthPanel() {
     ${step(3, "เติมต้นทุน/ราคาขายที่เป็น 0", (C.NO_COST || 0) + (C.NO_PRICE || 0), "ไม่มีทุน → ทุน = 80% ของราคาขาย · ไม่มีราคาขาย → ทุน + 30% (ไม่ทับค่าที่มีอยู่แล้ว)", "fill", "เติมทุน/ราคา")}
     ${step(4, "เรียงตามตัวอักษรแล้วรันรหัสใหม่", 0, "เรียงกลุ่ม ก–ฮ / A–Z รหัสกลุ่ม G0001… และรหัสสินค้า = รหัสกลุ่ม + ลำดับขนาด (เล็กไปใหญ่)", "alpha", "เรียงและรันรหัส")}
     ${manual ? `<p class="m sm">ต้องตรวจเอง (ระบบไม่เดาให้ เพราะแก้ผิดกระทบเงิน/สต็อก): ${manual}</p>` : ""}
-    <div class="row" style="margin-top:8px"><button data-act="dbcheck">ตรวจฐานข้อมูลจริง (สต็อกเทียบประวัติ)</button></div>
   </div>`;
 }
 const money = v => Number(v || 0).toLocaleString("th-TH", { maximumFractionDigits: 2 });
@@ -704,69 +703,6 @@ async function applyRegroup() {
   window.POSRegroupPlan = null; await load(); regroupPanel();
   if (failed) toast("จัดกลุ่มไม่สำเร็จ (ต้องรัน db/migrations/regroup-by-name-1.2.1.sql): " + failed);
   else toast(`จัดกลุ่มแล้ว ${nf(total.items)} กลุ่ม · ย้าย ${nf(total.moved)} รายการ · ลบกลุ่มว่าง ${nf(total.groups_removed)}`);
-}
-function recodePanel() {
-  const out = $("#audit-out");
-  out.innerHTML = `<div class="card" style="padding:10px;margin-top:10px">
-    <h3>จัดรหัสสินค้าใหม่</h3>
-    <p class="m sm">ระบบจะเรียงตามชื่อสินค้า ก–ฮ และเรียงขนาดในกลุ่มจากเล็กไปใหญ่ (1/2 → 3/4 → 1 → 1-1/4, 4 หุน = 1/2 นิ้ว) แล้วแสดงตัวอย่าง 30 รายการให้ตรวจสอบ รหัสภายใน (UUID), บาร์โค้ด, สต็อก และประวัติเอกสารจะไม่เปลี่ยน</p>
-    <div class="row"><select id="recode-mode" aria-label="รูปแบบรหัสใหม่">
-      <option value="GLOBAL">เลขลำดับรวมทั้งร้าน — P000001</option>
-      <option value="GROUP">แยกตามกลุ่ม เรียงตามขนาด — G000101, G000102 (รหัสกลุ่ม + ลำดับ 2 หลัก)</option>
-      <option value="CATEGORY">แยกตามหมวดหมู่ — PVC-0001</option>
-    </select><button class="pri" id="recode-preview">แสดงตัวอย่าง</button></div>
-    <div id="recode-result" class="sm" style="margin-top:8px"></div>
-  </div>`;
-  $("#recode-preview").onclick = previewRecode;
-}
-async function previewRecode() {
-  const out = $("#recode-result"), mode = $("#recode-mode").value, btn = $("#recode-preview");
-  btn.disabled = true; out.textContent = "กำลังสร้างตัวอย่าง...";
-  try {
-    const { data, error } = await POSApi.rpc("preview_sku_recode", { p_mode: mode });
-    if (error) throw error;
-    const samples = Array.isArray(data?.samples) ? data.samples : [];
-    window.POSRecodePreview = { mode, total: Number(data?.total || 0), samples };
-    out.innerHTML = `<p><b>พบ ${nf(data.total)} รายการ</b> · ตัวอย่าง ${nf(samples.length)} รายการ</p>
-      <div style="overflow:auto;max-height:260px"><table class="lt"><thead><tr><th>ชื่อสินค้า</th><th>รหัสเดิม</th><th>รหัสใหม่</th></tr></thead><tbody>${samples.map(x => `<tr><td>${esc(x.name)} ${esc(x.variant || "")}</td><td>${esc(x.old_code || "—")}</td><td><b>${esc(x.new_code)}</b></td></tr>`).join("")}</tbody></table></div>
-      <p class="m sm">ตัวอย่างนี้ยังไม่เปลี่ยนข้อมูลจริง ${data.total > samples.length ? `แสดงเพียง 30 จาก ${nf(data.total)} รายการ` : ""}</p>
-      <button class="bad" id="recode-apply" ${canEdit && data.total ? "" : "disabled"}>ยืนยันใช้รหัสใหม่นี้กับ ${nf(data.total)} รายการ</button>`;
-    $("#recode-apply")?.addEventListener("click", applyRecode);
-  } catch (e) { out.textContent = "สร้างตัวอย่างไม่ได้: " + (e.message || e); }
-  finally { btn.disabled = false; }
-}
-async function applyRecode() {
-  const preview = window.POSRecodePreview;
-  if (!preview || !canEdit) return toast("ไม่มีสิทธิ์หรือไม่มีตัวอย่างรหัส");
-  if (!confirm(`ยืนยันสร้างรหัสสินค้าใหม่ ${nf(preview.total)} รายการ?\n\nระบบจะเปลี่ยนเฉพาะรหัสที่แสดงในตารางสินค้า ไม่เปลี่ยน UUID, บาร์โค้ด, ยอดสต็อก, บิลเก่า, ใบรับสินค้า หรือประวัติการเคลื่อนไหว\n\nควรส่งออก CSV สำรองก่อนดำเนินการ`)) return;
-  if (!confirm("ยืนยันอีกครั้ง: ต้องการบันทึกรหัสสินค้าใหม่จริงหรือไม่?")) return;
-  const b = $("#recode-apply"); if (b) b.disabled = true;
-  try {
-    const { data, error } = await POSApi.rpc("recode_skus", { p_mode: preview.mode, p_confirm: "ยืนยันสร้างรหัสสินค้าใหม่" });
-    if (error) throw error;
-    toast(`สร้างรหัสใหม่สำเร็จ ${nf(data?.updated || 0)} รายการ`);
-    window.POSRecodePreview = null; await load(); recodePanel();
-  } catch (e) { toast("สร้างรหัสใหม่ไม่สำเร็จ: " + (e.message || e)); if (b) b.disabled = false; }
-}
-async function auditDatabaseIntegrity() {
-  const out = $("#audit-out"); out.textContent = "กำลังตรวจข้อมูลจากฐานข้อมูล...";
-  try {
-    const { data, error } = await POSApi.rpc("product_integrity_check");
-    if (error) throw error;
-    const checks = [
-      ["สินค้าไม่มีหน่วยขาย", Number(data.missing_units || 0), "NO_UNIT", "เพิ่มหน่วยขายและกำหนดราคา"],
-      ["หน่วยขายราคาศูนย์/ติดลบ", Number(data.zero_price_units || 0), "NO_PRICE", "ตรวจราคาขายและแก้ในหน้าสินค้า"],
-      ["สต็อกติดลบ", Number(data.negative_stock || 0), "NEG_STOCK", "ตรวจนับจริงก่อนปรับสต็อก"],
-      ["บาร์โค้ดซ้ำข้ามสินค้า/หน่วย", Number(data.barcode_duplicates || 0), "DUP_BARCODE", "ตรวจบาร์โค้ดแต่ละรายการ แล้วแก้เฉพาะตัวที่ผิด"],
-      ["สต็อกไม่ตรงบัญชีเคลื่อนไหว", Number(data.stock_mismatches || 0), "LEDGER", "ตรวจรายการเคลื่อนไหวก่อนปรับยอด"]
-    ];
-    const rows = checks.map(([label,count,type,fix]) => `<div class="row" style="padding:7px 0;border-top:1px solid var(--line);gap:8px"><b style="flex:1">${esc(label)}</b><b class="${count ? "low" : "good"}">${nf(count)}</b><span class="m sm">${esc(fix)}</span>${type === "LEDGER" ? `<button data-act="ledger">ดูรายการ</button>` : `<button data-act="viewtype" data-type="${type}">ดู/แก้รายการ</button>`}</div>`).join("");
-    out.innerHTML = `<h3>ผลตรวจฐานข้อมูล</h3><p class="m sm">ตรวจ ${nf(data.sku_count || 0)} SKU · ${dateLabel(data.checked_at)} · การตรวจนี้ไม่แก้ไขหรือลบข้อมูล</p>${rows}
-      ${(data.duplicate_samples || []).length ? `<details><summary>ตัวอย่างบาร์โค้ดซ้ำ</summary><pre>${esc(data.duplicate_samples.map(x => `${x.barcode} (${x.uses} จุด)`).join("\n"))}</pre></details>` : ""}
-      ${(data.stock_samples || []).length ? `<details><summary>ตัวอย่างสต็อกไม่ตรง (สูงสุด 20)</summary><pre>${esc(data.stock_samples.map(x => `${x.code}: สต็อก ${x.stock} / บัญชี ${x.ledger}`).join("\n"))}</pre></details>` : ""}`;
-  } catch (e) {
-    out.textContent = "ตรวจฐานข้อมูลไม่ได้: " + (e.message || e) + " · หากยังไม่ได้ติดตั้ง migration 1.1.7 ให้รันไฟล์ product-catalog-maintenance-1.1.7.sql ก่อน";
-  }
 }
 async function auditLedger() {
   const out = $("#audit-out"); out.textContent = "กำลังตรวจ...";
