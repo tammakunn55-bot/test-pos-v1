@@ -2,7 +2,7 @@
    Every plan is previewed in the UI before anything is written. */
 (function (root) {
   "use strict";
-  const num = value => { const n = Number(String(value == null ? "" : value).replace(/,/g, "").trim()); return String(value == null ? "" : value).trim() === "" ? NaN : n; };
+  const num = value => { const text = String(value ?? "").trim(); return text === "" ? NaN : Number(text.replace(/,/g, "")); };
   const round = (value, places = 2) => { const k = 10 ** places; return Math.round((value + Number.EPSILON) * k) / k; };
 
   // "4 หุน, 6 หุน\n1 นิ้ว" -> ["4 หุน", "6 หุน", "1 นิ้ว"] (trimmed, de-duplicated, order kept)
@@ -96,9 +96,9 @@
   // one edited grid row vs the original SKU -> only what changed (+ validation errors)
   function rowDiff(sku, edit) {
     const out = { sku: {}, price: null, priceUnitId: null, counted: null, errors: [] };
-    const variant = String(edit.variant == null ? "" : edit.variant).replace(/\s+/g, " ").trim();
+    const variant = String(edit.variant ?? "").replace(/\s+/g, " ").trim();
     if (variant !== (sku.v || "")) out.sku.variant = variant;
-    const barcode = String(edit.barcode == null ? "" : edit.barcode).trim();
+    const barcode = String(edit.barcode ?? "").trim();
     if (barcode !== (sku.bc || "")) out.sku.barcode = barcode || null;
     const field = (key, label, current, apply) => {
       const raw = edit[key];

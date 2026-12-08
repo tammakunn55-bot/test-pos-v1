@@ -3,7 +3,7 @@
    product name with that column's text removed from the end. Pure logic (no DOM, no network). */
 (function (root) {
   "use strict";
-  const clean = v => String(v == null ? "" : v).normalize("NFKC").replace(/[\u00a0\u200b-\u200d\u2060\ufeff]/g, " ").replace(/\s+/g, " ").trim();
+  const clean = v => String(v ?? "").normalize("NFKC").replace(/[\u00a0\u200b-\u200d\u2060\ufeff]/g, " ").replace(/\s+/g, " ").trim();
   const TAIL = /[\s\-–—_/,:;|(\[]+$/;           // separators left dangling after the cut
   const key = v => clean(v).toLowerCase();
 

@@ -6,11 +6,11 @@
 (function (root) {
   "use strict";
   const round2 = v => Math.round(v * 100) / 100;
-  const clean = v => String(v == null ? "" : v).normalize("NFKC").replace(/[\u00a0\u200b-\u200d\u2060\ufeff]/g, " ").replace(/\s+/g, " ").trim();
+  const clean = v => root.POSProductRegroup.clean(v);   // shared text normaliser (product-regroup.js loads first)
 
   // sku: { id, code, name, v, cost, active, units: [{ id, n, r, p }] } -> { items, skipped, stats }
   function planFill(skus, opt = {}) {
-    const costRatio = opt.costRatio == null ? 0.8 : opt.costRatio, markup = opt.markup == null ? 0.3 : opt.markup;
+    const costRatio = opt.costRatio ?? 0.8, markup = opt.markup ?? 0.3;
     const items = [], skipped = [];
     (skus || []).forEach(s => {
       if (s.active === false) return;                               // archived items are history only

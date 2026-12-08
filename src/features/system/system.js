@@ -37,7 +37,7 @@
           const { data, error } = await POSApi.from("settings").select("key,value").eq("key", "schema_version").maybeSingle();
           if (error) add("error", "เวอร์ชันฐานข้อมูล", error.message);
           else {
-            const version = data?.value == null ? "" : String(data.value).replace(/^"|"$/g, "");
+            const version = String(data?.value ?? "").replace(/^"|"$/g, "");
             const compatible = !!version && !!global.POS_VERSION?.isDatabaseCompatible(version);
             add(compatible ? "ok" : "error", "เวอร์ชันฐานข้อมูล", version ? `พบ ${version} · แอปต้องการอย่างน้อย ${global.POS_VERSION?.dbPatch || "เวอร์ชันที่รองรับ"}` : "ไม่พบ schema_version");
           }

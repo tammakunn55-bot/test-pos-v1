@@ -5,7 +5,7 @@
   const THAI_DIGITS = "๐๑๒๓๔๕๖๗๘๙";
   // lower-case, Thai digits -> 0-9, unify sara-am / double-เ typing variants, drop quotes and invisible characters
   function norm(value) {
-    return String(value == null ? "" : value).toLowerCase()
+    return String(value ?? "").toLowerCase()
       .replace(/[๐-๙]/g, d => String(THAI_DIGITS.indexOf(d)))
       .replace(/\u0e4d\u0e32/g, "\u0e33").replace(/\u0e40\u0e40/g, "\u0e41")
       .replace(/[\u200b-\u200d\u2060\ufeff]/g, "").replace(/[\u00a0\t\r\n]+/g, " ")
@@ -15,14 +15,14 @@
 
   // "5*ท่อ" / "5×8850001" -> quantity 5 and text "ท่อ" (only * and ×: "2x4" is a lumber size, not a quantity)
   function parseQuery(raw) {
-    const text = String(raw == null ? "" : raw), m = /^\s*(\d+(?:\.\d+)?)\s*[*×]\s*(.*)$/.exec(text);
+    const text = String(raw ?? ""), m = /^\s*(\d+(?:\.\d+)?)\s*[*×]\s*(.*)$/.exec(text);
     const qty = m ? Number(m[1]) : 1, rest = m ? m[2] : text;
     return { qty: qty > 0 ? qty : 1, text: rest.trim(), words: words(rest) };
   }
 
   // Thai hardware sizes: 1 หุน = 1/8 inch, so "4 หุน" = 1/2", "6 หุน" = 3/4", "8 หุน" = 1"
   function sizeAliases(rawText) {
-    const text = norm(String(rawText == null ? "" : rawText).toLowerCase().replace(/["″”“]/g, "นิ้ว")), out = new Set();
+    const text = norm(String(rawText ?? "").toLowerCase().replace(/["″”“]/g, "นิ้ว")), out = new Set();
     let m; const hun = /(\d+)\s*หุน/g;
     while ((m = hun.exec(text))) {
       const n = Number(m[1]); if (n < 1 || n > 8) continue;
@@ -40,7 +40,7 @@
 
   // numeric size used for natural ordering: 1/2 < 3/4 < 1 < 1-1/4 < 2 ; "6 หุน" = 0.75
   function sizeKey(variant) {
-    const text = norm(String(variant == null ? "" : variant)); let m;
+    const text = norm(String(variant ?? "")); let m;
     if ((m = /(\d+)\s*-\s*(\d+)\/(\d+)/.exec(text))) return Number(m[1]) + Number(m[2]) / Number(m[3]);
     if ((m = /(\d+(?:\.\d+)?)\s*หุน/.exec(text))) return Number(m[1]) / 8;
     if ((m = /(\d+)\/(\d+)/.exec(text))) return Number(m[1]) / Number(m[2]);
@@ -98,7 +98,7 @@
 
   // wrap matched words in <mark>; `esc` escapes the surrounding text (HTML-safe)
   function highlight(text, ws, esc) {
-    const source = String(text == null ? "" : text);
+    const source = String(text ?? "");
     const parts = [...new Set((ws || []).filter(Boolean))].sort((a, b) => b.length - a.length).map(w => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
     if (!parts.length) return esc(source);
     const re = new RegExp(`(${parts.join("|")})`, "gi");

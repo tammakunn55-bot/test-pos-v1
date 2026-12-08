@@ -1,5 +1,5 @@
 "use strict";
-const CACHE_NAME = "smart-pos-shell-v1.7.0-noshift-db1";
+const CACHE_NAME = "smart-pos-shell-v1.7.1-noshift-db1";
 const SHELL = [
   "./",
   "./index.html",
@@ -23,6 +23,8 @@ const SHELL = [
   "./src/features/products/product-regroup.js",
   "./src/features/products/product-health.js",
   "./src/features/products/product-audit.js",
+  "./src/features/products/product-audit-panel.js",
+  "./src/features/products/product-import.js",
   "./src/features/products/product-bulk.js",
   "./src/features/products/product-bulk-ui.js",
   "./src/features/products/product-picker.js",

@@ -46,7 +46,7 @@ test('release metadata and service worker cache are aligned', () => {
   assert.equal(manifest.icons.length, 2);
   for (const icon of manifest.icons) assert.equal(fs.existsSync(icon.src.replace(/^\.\//, '')), true);
   const sw = fs.readFileSync('sw.js', 'utf8');
-  assert.match(sw, /smart-pos-shell-v1\.7\.0-noshift-db1/);
+  assert.match(sw, /smart-pos-shell-v1\.7\.1-noshift-db1/);
   assert.match(sw, /assets\/icons\/icon-192\.png/);
 });
 
@@ -161,4 +161,106 @@ test('database scripts: shifts removed from the full install; patch rewrites fun
   assert.ok(at('ฟังก์ชันเหล่านี้ยังอ้างอิงกะ') < at('drop table if exists public.shifts'));
   assert.match(patch, /grant execute on function public\.restore_business_backup\(jsonb\) to authenticated/);
   assert.doesNotMatch(fs.readFileSync('src/features/settings/backup.js', 'utf8'), /"shifts"/);
+});
+
+function loadAuditPanel(overrides = {}) {
+  const ctx = { window: {}, document: { createElement: () => ({}) } };
+  vm.createContext(ctx);
+  for (const file of ['src/features/products/product-audit.js', 'src/features/products/product-audit-panel.js']) {
+    vm.runInContext(fs.readFileSync(file, 'utf8'), ctx, { filename: file });
+  }
+  ctx.POSProductAudit = ctx.window.POSProductAudit;   // the panel reads it as a global, like the browser does
+  const els = {
+    '#paudit': { textContent: '', className: '' },
+    '#pim': { value: '', options: [], querySelector: () => null, appendChild(group) { this.options = [...group.innerHTML.matchAll(/value="([^"]+)"/g)].map(m => ({ value: m[1] })); } },
+    '#auditp': { style: { display: 'none' }, innerHTML: '', scrollIntoView() {}, addEventListener(type, fn) { this.click = fn; } }
+  };
+  const calls = { toast: [], edit: [] };
+  const state = { S: [], G: new Map(), AUDIT: null, canEdit: false };
+  const panel = ctx.window.POSProductAuditPanel.create({
+    $: selector => els[selector], POSApi: {}, toast: message => calls.toast.push(message), esc: String, nf: String,
+    load() {}, edit: id => calls.edit.push(id), pApply() {}, csvCell: String, downloadCsv() {}, dstr: String, exportProductsCsv() {},
+    getState: () => state, ...overrides
+  });
+  return { panel, els, calls, state };
+}
+
+test('audit panel reads the catalogue through getState() at call time, never a captured copy', () => {
+  const { panel, els, state } = loadAuditPanel();
+  panel.auditUi();                                   // no audit yet: must leave the button alone
+  assert.equal(els['#paudit'].textContent, '');
+  state.AUDIT = { flagged: 3, errors: 1, counts: { NO_PRICE: 2 } };
+  panel.auditUi();
+  assert.equal(els['#paudit'].textContent, 'ตรวจสอบข้อมูล (3)');
+  assert.equal(els['#paudit'].className, 'bad');
+  assert.deepEqual(els['#pim'].options.map(o => o.value), ['audit:fix', 'audit:NO_PRICE']);
+  state.AUDIT = { flagged: 0, errors: 0, counts: {} };   // app.js reassigns AUDIT on every load
+  panel.auditUi();
+  assert.equal(els['#paudit'].textContent, 'ตรวจสอบข้อมูล ✓');
+  assert.equal(els['#paudit'].className, '');
+});
+
+test('audit panel tags show only inside an audit filter, and its buttons are wired by init()', () => {
+  const { panel, els, calls, state } = loadAuditPanel();
+  const sku = { audit: ['NO_PRICE'] };
+  assert.equal(panel.auditTags(sku), '');
+  els['#pim'].value = 'audit:NO_PRICE';
+  assert.match(panel.auditTags(sku), /class="tag low"/);
+  assert.equal(panel.auditTags({}), '');
+  panel.init();
+  els['#paudit'].onclick();                          // no data yet
+  assert.deepEqual(calls.toast, ['ยังไม่มีข้อมูลสินค้า']);
+  els['#auditp'].style.display = '';
+  const click = (selector, dataset) => els['#auditp'].click({ target: { closest: s => (s === selector ? { dataset } : null) } });
+  click('[data-edit]', { edit: 'sku-1' });
+  assert.deepEqual(calls.edit, ['sku-1']);
+  click('button[data-act]', { act: 'close' });
+  assert.equal(els['#auditp'].style.display, 'none');
+  state.AUDIT = { flagged: 0, errors: 0, counts: {} };
+  assert.doesNotThrow(() => els['#paudit'].onclick());
+});
+
+test('audit panel is split out of app.js and loaded before it (page and service worker)', () => {
+  const app = fs.readFileSync('src/app.js', 'utf8'), html = fs.readFileSync('index.html', 'utf8'), sw = fs.readFileSync('sw.js', 'utf8');
+  assert.doesNotMatch(app, /function (auditPanel|auditView|healthPanel|fillPanel|alphaPanel|regroupPanel|recodePanel|auditLedger|auditFixSpaces|auditCsv)\b/);
+  assert.match(app, /POSProductAuditPanel\.create\(/);
+  for (const text of [html, sw]) {
+    const at = name => text.indexOf(`product-${name}.js`);
+    assert.ok(at('audit') > 0 && at('audit') < at('audit-panel') && at('audit-panel') < text.indexOf('app.js'));
+  }
+});
+
+test('product import drawer: opens, resets the editor, switches tabs and refuses to import nothing', async () => {
+  const ctx = { window: {}, document: { querySelectorAll: () => [] }, confirm: () => false, XLSX: {} };
+  ctx.window = ctx;
+  vm.createContext(ctx);
+  for (const file of ['src/features/products/product-images.js', 'src/features/products/product-import.js']) {
+    vm.runInContext(fs.readFileSync(file, 'utf8'), ctx, { filename: file });
+  }
+  const els = {}, make = () => ({ innerHTML: '', textContent: '', disabled: false, style: { display: 'none' }, classList: { add() {}, remove() {}, toggle() {} } });
+  const $ = selector => (els[selector] ??= make());
+  let resets = 0;
+  ctx.POSProductImport.create({
+    $, POSApi: {}, sb: {}, toast() {}, esc: String, nf: String, fmt: String, load() {}, putGroupImage() {}, shrink() {},
+    resetDrawer: () => { resets++; }, getState: () => ({ S: [], G: new Map(), canEdit: true })
+  }).init();
+  $('#pimp').onclick();
+  assert.equal(resets, 1);
+  assert.match($('#dr').innerHTML, /id="imp-seg"/);
+  const seg = mode => $('#imp-seg').onclick({ target: { closest: () => ({ dataset: { m: mode } }) } });
+  seg('file');
+  assert.deepEqual([$('#imp-file-box').style.display, $('#imp-img-box').style.display], ['', 'none']);
+  seg('img');
+  assert.deepEqual([$('#imp-file-box').style.display, $('#imp-img-box').style.display], ['none', '']);
+  await $('#imp-go').onclick();
+  assert.match($('#imp-log').innerHTML, /นำเข้าสำเร็จ 0 รายการ/);
+  assert.equal($('#imp-go').disabled, false);
+});
+
+test('product import is split out of app.js, loaded before it, and the editor reset has one owner', () => {
+  const app = fs.readFileSync('src/app.js', 'utf8'), html = fs.readFileSync('index.html', 'utf8'), sw = fs.readFileSync('sw.js', 'utf8');
+  assert.doesNotMatch(app, /#pimp|#imp-|#img-/);
+  assert.match(app, /POSProductImport\.create\(/);
+  assert.equal(app.split('editDirty = false; curEdit = null;').length - 1, 2);   // resetDrawer() itself + the unsaved-changes close path
+  for (const text of [html, sw]) assert.ok(text.indexOf('product-import.js') > 0 && text.indexOf('product-import.js') < text.indexOf('app.js'));
 });

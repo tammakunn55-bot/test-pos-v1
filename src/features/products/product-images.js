@@ -6,10 +6,10 @@
   "use strict";
   const PS = () => root.POSProductSearch;
   // letters + Thai vowel/tone marks + digits only: "ท่อ PVC (4 หุน)" -> "ท่อpvc4หุน"
-  const key = value => PS().norm(String(value == null ? "" : value).normalize("NFKC")).replace(/[^\p{L}\p{M}\p{N}]/gu, "");
+  const key = value => PS().norm(String(value ?? "").normalize("NFKC")).replace(/[^\p{L}\p{M}\p{N}]/gu, "");
   // "ท่อ PVC 4 หุน (1).JPG" -> "ท่อ PVC 4 หุน" (browser duplicate suffix and extension removed)
-  const stem = fileName => String(fileName == null ? "" : fileName).replace(/\.[^.]+$/, "").replace(/\s*\(\d+\)\s*$/, "").trim();
-  const safe = value => String(value == null ? "" : value).replace(/[^A-Za-z0-9_-]/g, "_");
+  const stem = fileName => String(fileName ?? "").replace(/\.[^.]+$/, "").replace(/\s*\(\d+\)\s*$/, "").trim();
+  const safe = value => String(value ?? "").replace(/[^A-Za-z0-9_-]/g, "_");
 
   // the only object name ever used for a group's picture: the group's internal id (ASCII, never changes).
   // The visible group code is NOT used because "re-run codes" renumbers it, which would make pictures swap owners.

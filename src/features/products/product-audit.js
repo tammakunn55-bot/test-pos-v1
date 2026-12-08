@@ -20,8 +20,8 @@
   const ORDER = Object.freeze(Object.keys(TYPES));
 
   // Collapse every kind of whitespace (incl. NBSP and zero-width characters) and trim.
-  const normalizeText = value => String(value == null ? "" : value).replace(/[\u00a0\u200b-\u200d\u2060\ufeff]/g, " ").replace(/\s+/g, " ").trim();
-  const hasOddSpace = value => { const text = String(value == null ? "" : value); return text !== "" && text !== normalizeText(text); };
+  const normalizeText = value => String(value ?? "").replace(/[\u00a0\u200b-\u200d\u2060\ufeff]/g, " ").replace(/\s+/g, " ").trim();
+  const hasOddSpace = value => { const text = String(value ?? ""); return text !== "" && text !== normalizeText(text); };
 
   // true / false for checkable EAN-13 / EAN-8, null when the format has no check digit to verify
   function eanValid(code) {

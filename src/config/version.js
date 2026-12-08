@@ -1,5 +1,5 @@
 window.POS_VERSION = Object.freeze({
-  app: "1.7.0",
+  app: "1.7.1",
   dbMajor: "1",
   dbPatch: "1.2.5",
   isDatabaseCompatible(value) {

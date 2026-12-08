@@ -5,7 +5,7 @@
   const LIMITS = Object.freeze({ name: 120, address: 300, phone: 30 });
 
   function normalize(input) {
-    const text = value => String(value == null ? "" : value).trim();
+    const text = value => String(value ?? "").trim();
     const name = text(input.name), address = text(input.address), phone = text(input.phone);
     const taxId = text(input.taxId).replace(/[\s-]/g, "");
     const vatText = text(input.vatPercent).replace(/,/g, "");
