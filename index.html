@@ -5,11 +5,10 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>SMART-POS</title>
 <link rel="manifest" href="./manifest.webmanifest">
-<link rel="apple-touch-icon" href="assets/icons/apple-touch-icon.png">
 <meta name="theme-color" content="#f2b705">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Sarabun:wght@400;600;700&display=swap">
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
-<script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
 
 
 <link rel="stylesheet" href="./assets/styles/app.css">
@@ -29,14 +28,18 @@
 
 <div id="app">
 <nav><b>SMART-POS</b><button class="t on" data-t="sale">ขาย</button><button class="t" data-t="prod">สินค้า</button><button class="t" data-t="rcv">รับสินค้า</button><button class="t" data-t="bills">บิล</button><button class="t" data-t="fin">การเงิน</button><button class="t" data-t="rep" id="nav-rep" style="display:none">รายงาน</button><button class="t" data-t="set">ตั้งค่า</button></nav>
-<div id="shbar" class="shbar"></div>
 <div id="syncbar" class="syncbar" role="status" aria-live="polite"><span id="sync-device"></span><span id="sync-network"></span><span id="sync-queue"></span><span id="sync-refresh"></span><span id="sync-upload"></span><span id="sync-family" title="สถานะอุปกรณ์ที่ติดต่อฐานข้อมูลกลางใน 30 วันที่ผ่านมา">อุปกรณ์ครอบครัว: ยังไม่ตรวจสอบ</span><button id="sync-refresh-btn" type="button">ตรวจข้อมูลล่าสุด</button></div>
 <div id="bn" role="status"></div>
 
 <div class="tab on" id="t-sale">
  <section class="card"><h2>สินค้า <small id="cnt"></small><span class="vc"><button id="vk">กลุ่ม</button><button id="vg">รูป</button><button id="vl">รายการ</button></span></h2>
   <input class="big" id="q" type="search" autocomplete="off" placeholder="ชื่อ รหัส ขนาด (4 หุน, 1/2) หรือสแกนบาร์โค้ด · 5*รหัส = ระบุจำนวน" aria-label="ค้นหาสินค้า">
-  <select id="scat" aria-label="หมวดหมู่สินค้า" style="margin:6px 0"></select>
+  <div class="sale-tools" aria-label="ตัวกรองสินค้า">
+   <select id="scat" aria-label="หมวดหมู่สินค้า"><option value="">ทุกหมวดหมู่</option></select>
+   <select id="sale-stock" aria-label="กรองตามสต็อก"><option value="all">ทุกสถานะสต็อก</option><option value="available">มีสินค้าเท่านั้น</option><option value="low">ใกล้หมด</option><option value="out">สินค้าหมด</option></select>
+   <select id="sale-sort" aria-label="เรียงสินค้า"><option value="relevance">เรียงตามความเกี่ยวข้อง</option><option value="name">ชื่อสินค้า ก-ฮ</option><option value="price-asc">ราคาต่ำไปสูง</option><option value="price-desc">ราคาสูงไปต่ำ</option><option value="stock-desc">สต็อกมากไปน้อย</option></select>
+   <label class="sale-limit">แสดง <select id="sale-limit" aria-label="จำนวนสินค้าที่แสดง"><option value="20">20</option><option value="40">40</option><option value="60" selected>60</option><option value="100">100</option><option value="200">200</option></select> รายการ</label>
+  </div>
   <div id="quick" class="quick"></div>
   <ul class="res grid" id="res" role="listbox"></ul>
   <p class="m sm">F2 ค้นหา · ↑↓ เลือก · Enter เพิ่ม · F8 บันทึกบิล · F9 พิมพ์ใบเสร็จล่าสุด · Esc ล้างบิล</p></section>
@@ -59,8 +62,8 @@
   <button class="pri" id="padd">+ เพิ่มสินค้า</button>
   <button id="pimp">นำเข้าไฟล์ / รูปภาพ</button>
   <button id="pexp">ส่งออก CSV</button>
-  <button class="bad" id="pclean" style="display:none">ล้างสินค้าซ้ำ (IMP)</button>
-  <button id="paudit" type="button">ตรวจสอบข้อมูล</button>
+  <button class="bad" id="pclean" style="display:none">ล้างรายการ IMP</button>
+  <button id="pgroup" type="button">จัดกลุ่ม/เรียงรหัส</button>
   <button class="bad" id="pclearall" type="button" style="display:none">ล้างสินค้าทั้งหมด</button>
   <input id="pq" type="search" placeholder="ค้นหาชื่อ รหัส บาร์โค้ด" aria-label="ค้นหา">
   <input id="pg" list="gl" placeholder="กลุ่ม (รหัส/ชื่อ)" aria-label="กรองกลุ่ม" style="width:130px"><datalist id="gl"></datalist>
@@ -72,21 +75,24 @@
     <option value="dup">รายการซ้ำ / ชื่อซ้ำ</option>
     <option value="imp">รายการนำเข้าขยะ (สินค้า IMP)</option>
   </select>
-  <select id="pst" aria-label="สถานะสต็อก"><option value="">ทุกสต็อก</option><option value="out">หมด (≤ 0)</option><option value="low">ต่ำกว่าขั้นต่ำ</option><option value="neg">ติดลบ</option><option value="has">มีสต็อก</option></select>
+  <select id="pst" aria-label="สถานะสต็อก"><option value="">ทุกสต็อก</option><option value="out">หมด (≤ 0)</option><option value="low">ใกล้หมด (ต่ำกว่าขั้นต่ำ)</option><option value="neg">ติดลบ</option><option value="has">มีสต็อก</option></select>
+  <select id="psortm" aria-label="เรียงสินค้า" class="only-m"><option value="name:1">เรียง: ชื่อ ก-ฮ</option><option value="code:1">เรียง: รหัส</option><option value="price:1">เรียง: ราคาต่ำ → สูง</option><option value="price:-1">เรียง: ราคาสูง → ต่ำ</option><option value="stock:1">เรียง: สต็อกน้อย → มาก</option><option value="stock:-1">เรียง: สต็อกมาก → น้อย</option></select>
+  <button id="pclr" type="button" style="display:none">ล้างตัวกรอง</button>
  </div>
- <section class="card" id="auditp" style="display:none" aria-live="polite"></section>
+ <div class="pstat" id="pstat" role="group" aria-label="ทางลัดตัวกรองสินค้า"></div>
+ <section class="card" id="grouptools" style="display:none" aria-live="polite"></section>
  <div class="selbar" id="sel"><b id="sn"></b>
   <button class="pri" id="bgrid" type="button">แก้ไขหลายรายการ</button><button id="bset" type="button">ตั้งค่าพร้อมกัน</button><button id="bunit" type="button">เพิ่มหน่วยแบ่งขาย</button><button id="bvar" type="button">เพิ่มขนาด/แบบในกลุ่ม</button><button id="bgrp" type="button">เลือกทั้งกลุ่ม</button>
   <span style="flex-basis:100%;height:0"></span><input id="gt" list="gl" placeholder="รหัส/ชื่อกลุ่มปลายทาง หรือชื่อกลุ่มใหม่" aria-label="กลุ่มปลายทาง">
   <button id="gadd">ใส่เข้ากลุ่ม</button><button id="gnew">สร้างกลุ่มใหม่</button><button id="grem">เอาออกจากกลุ่ม</button><button id="gactive">ปิด/เปิดใช้งาน</button><button id="gdel" style="color:var(--bad)">ลบที่เลือก</button><button id="gclr">ล้างที่เลือก</button></div>
- <div class="wrap"><div class="hd"><input type="checkbox" id="all" aria-label="เลือกทั้งหมด"><span></span><span data-sort="code">รหัส</span><span data-sort="name">ชื่อสินค้า</span><span data-sort="v">ยี่ห้อ/สี/ขนาด</span><span class="r" data-sort="price">ราคา</span><span class="r" data-sort="stock">คงเหลือ</span></div>
+ <div class="wrap"><div class="hd" role="row"><input type="checkbox" id="all" aria-label="เลือกทั้งหมดที่แสดงอยู่"><span></span><span data-sort="code">รหัส</span><span data-sort="name">ชื่อสินค้า</span><span data-sort="v">ยี่ห้อ/สี/ขนาด</span><span class="r" data-sort="price">ราคาขาย</span><span class="r" data-sort="stock">คงเหลือ</span></div>
   <div id="vp"><div id="sp"></div><div id="win"></div></div><div class="cnt" id="pcnt"></div></div>
 </div>
 
 <div class="tab" id="t-rcv">
  <section class="card"><h2>รับสินค้า</h2>
   <div class="row"><select id="rv-sup" aria-label="ผู้จำหน่าย"></select><select id="rv-po" aria-label="ใบสั่งซื้อ"></select></div>
-  <input class="big" id="rv-q" type="search" autocomplete="off" placeholder="ค้นหาสินค้าที่รับ (ชื่อ รหัส บาร์โค้ด)" aria-label="ค้นหาสินค้า"><ul class="sr" id="rv-res"></ul>
+  <div id="rv-pick"></div>
   <table class="lt" id="rv-tbl"></table>
   <div class="tot"><span>รวมรับสินค้า</span><strong id="rv-tot">0.00</strong></div>
   <div class="row" id="rv-m"><button class="mt on" data-m="CASH">จ่ายเงินสด</button><button class="mt" data-m="TRANSFER">โอน</button><button class="mt" data-m="CREDIT">ค้างจ่าย</button></div>
@@ -94,7 +100,7 @@
   <button class="pay" id="rv-ok" disabled>บันทึกรับสินค้า</button><div id="rv-msg" role="status" class="sm"></div></section>
  <section class="card"><h2>ใบสั่งซื้อ (PO)</h2>
   <div class="row"><select id="po-sup" aria-label="ผู้จำหน่าย"></select></div>
-  <input class="big" id="po-q" type="search" autocomplete="off" placeholder="ค้นหาสินค้าที่จะสั่ง" aria-label="ค้นหาสินค้า"><ul class="sr" id="po-res"></ul>
+  <div id="po-pick"></div>
   <table class="lt" id="po-tbl"></table>
   <div class="row"><input id="po-note" placeholder="หมายเหตุ" aria-label="หมายเหตุ"><button class="pri" id="po-ok" disabled>สร้างใบสั่งซื้อ</button></div>
   <h2 style="margin-top:14px">ใบสั่งซื้อที่ค้างรับ</h2><ul class="bl" id="po-list"></ul></section>
@@ -137,6 +143,11 @@
   <label class="m sm" for="shop-vat">VAT (%) เช่น 7 หรือ 0 หากไม่คิด VAT</label><input id="shop-vat" inputmode="decimal" autocomplete="off" style="width:100%">
   <div class="row"><button id="shop-save" class="pri" type="button">บันทึกข้อมูลร้าน</button></div>
   <p id="shop-status" class="sm" role="status" aria-live="polite"></p></section>
+ <section class="card"><h2>เสียงแจ้งเตือน</h2>
+  <p class="m sm">เสียงสั้นเมื่อบันทึกบิลสำเร็จและเสียงเตือนข้อผิดพลาด เสียงทำงานหลังผู้ใช้เปิดใช้งาน และปรับได้ในเครื่องนี้</p>
+  <label style="display:flex;align-items:center;gap:10px"><input id="sound-enabled" type="checkbox" checked> เปิดเสียงแจ้งเตือน</label>
+  <div class="row"><button id="sound-test" type="button">ทดลองเสียง</button></div>
+  <p class="sm m" id="sound-status" aria-live="polite">เสียงใช้ได้เมื่อเบราว์เซอร์อนุญาตหลังการแตะหน้าจอ</p></section>
  <section class="card"><h2>ตรวจสอบการตั้งค่า</h2><p class="m sm">ตรวจสอบค่าการเชื่อมต่อและค่าร้านที่อ่านได้เท่านั้น ไม่มีการแก้ไขฐานข้อมูล</p><button id="settings-audit-run" type="button">ตรวจสอบค่าตั้งค่า</button><div id="settings-audit-results" aria-live="polite"></div></section>
  <section class="card" id="pin-card" style="display:none"><h2>PIN ลบสินค้า</h2><p class="m sm">ใช้ยืนยันการลบสินค้ารวมประวัติบิล/ใบรับ/ใบสั่งซื้อ (เฉพาะเจ้าของ) ใส่ผิด 5 ครั้งจะถูกล็อก 15 นาที</p><button id="pin-set" type="button">ตั้ง / เปลี่ยน PIN</button></section>
  <section class="card"><h2>สำรองและตรวจสอบไฟล์ข้อมูล</h2>
@@ -145,8 +156,8 @@
   <div class="row"><input id="backup-file" type="file" accept="application/json,.json" aria-label="เลือกไฟล์สำรอง"><button id="backup-validate" type="button">ตรวจสอบไฟล์</button><button id="backup-restore" type="button">Restore / แทนที่ข้อมูล</button></div>
   <p id="backup-status" class="sm" role="status" aria-live="polite"></p>
   <p class="m sm">คำเตือน: Restore จะแทนที่ข้อมูลธุรกิจทั้งหมด และใช้ได้เฉพาะ Supabase project และบัญชี Auth เดิมที่สร้างไฟล์ ต้องติดตั้ง SQL migration ก่อน ไม่รวม app_users, settings, audit_logs และไฟล์ภาพจริงใน Storage; ต้องใช้ไฟล์สำรองรูปแบบ V2</p></section>
- <section class="card"><h2>ตรวจระบบ</h2><div class="row"><button id="chk">ตรวจฐานข้อมูล</button><button id="tst">ทดสอบบันทึกบิล</button></div>
-  <p class="m sm">ทดสอบบันทึกบิล: สร้างบิลขายทดสอบ 1 ใบ ส่งซ้ำด้วยรหัสเดิม และกลับรายการ (ต้องมีสิทธิ์กลับรายการ) โดยจะมีเอกสารทดสอบ 2 ใบในประวัติ</p><ul id="ul"></ul></section>
+ <section class="card"><h2>ตรวจระบบ</h2><div class="row"><button id="chk" class="pri">ตรวจสุขภาพฐานข้อมูล</button><button id="tst">ตรวจซ้ำแบบอ่านอย่างเดียว</button></div>
+  <p class="m sm">ตรวจแบบอ่านอย่างเดียว: ตรวจตาราง เวอร์ชัน สิทธิ์ผู้ใช้ สูตรยอดเอกสาร ยอดชำระ และสต็อก โดยไม่สร้างบิล ไม่แก้ยอดเงิน และไม่ปรับสต็อก</p><ul id="ul"></ul></section>
  <section class="card"><h2>หมวดหมู่ <button id="cat-add">เพิ่ม</button></h2><ul class="bl" id="cat-list"></ul></section>
  <section class="card"><h2>เครื่องนี้</h2><div class="row"><button id="chdb">เปลี่ยนฐานข้อมูล</button><button id="wipe">ล้างข้อมูลในเครื่อง</button><button id="out">ออกจากระบบ</button></div></section>
 </div>
@@ -165,21 +176,26 @@
 <script src="./src/services/sync-queue.js"></script>
 <script src="./src/services/offline-catalog.js"></script>
 <script src="./src/features/sales/sales-core.js"></script>
+<script src="./src/features/sales/sales-ui.js"></script>
 <script src="./src/features/search/product-search.js"></script>
 <script src="./src/features/products/product-images.js"></script>
 <script src="./src/features/products/product-regroup.js"></script>
 <script src="./src/features/products/product-health.js"></script>
-<script src="./src/features/products/product-audit.js"></script>
 <script src="./src/features/products/product-bulk.js"></script>
 <script src="./src/features/products/product-bulk-ui.js"></script>
+<script src="./src/features/products/product-picker.js"></script>
+<script src="./src/features/products/product-export.js"></script>
+<script src="./src/features/products/product-import.js"></script>
+<script src="./src/features/products/product-owner-tools.js"></script>
+<script src="./src/features/products/product-maintenance-ui.js"></script>
 <script src="./src/features/inventory/inventory-core.js"></script>
 <script src="./src/features/receiving/receiving.js"></script>
 <script src="./src/features/finance/finance.js"></script>
-<script src="./src/features/shifts/shifts.js"></script>
 <script src="./src/features/reports/reports.js"></script>
 <script src="./src/features/bills/bills.js"></script>
 <script src="./src/features/categories/categories.js"></script>
 <script src="./src/features/system/system.js"></script>
+<script src="./src/features/system/sound.js"></script>
 <script src="./src/features/settings/settings-audit.js"></script>
 <script src="./src/features/settings/shop-settings.js"></script>
 <script src="./src/features/settings/backup.js"></script>

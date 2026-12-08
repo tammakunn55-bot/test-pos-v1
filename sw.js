@@ -1,14 +1,11 @@
 "use strict";
-// ชื่อแคชผูกกับเวอร์ชันใน version.js: แก้เวอร์ชันที่เดียว → sw.js ตรวจพบการเปลี่ยน (importScripts ถูกเทียบไบต์ด้วย) → ติดตั้งแคชใหม่
-importScripts("./src/config/version.js");
-const CACHE_NAME = "smart-pos-shell-v" + self.POS_VERSION.app;
+const CACHE_NAME = "smart-pos-shell-v1.6.9-noaudit-buttons";
 const SHELL = [
   "./",
   "./index.html",
   "./manifest.webmanifest",
   "./assets/icons/icon-192.png",
   "./assets/icons/icon-512.png",
-  "./assets/icons/apple-touch-icon.png",
   "./assets/styles/app.css",
   "./src/config/version.js",
   "./src/config/env.js",
@@ -28,14 +25,15 @@ const SHELL = [
   "./src/features/products/product-audit.js",
   "./src/features/products/product-bulk.js",
   "./src/features/products/product-bulk-ui.js",
+  "./src/features/products/product-picker.js",
   "./src/features/inventory/inventory-core.js",
   "./src/features/receiving/receiving.js",
   "./src/features/finance/finance.js",
-  "./src/features/shifts/shifts.js",
   "./src/features/reports/reports.js",
   "./src/features/bills/bills.js",
   "./src/features/categories/categories.js",
   "./src/features/system/system.js",
+  "./src/features/system/sound.js",
   "./src/features/settings/settings-audit.js",
   "./src/features/settings/shop-settings.js",
   "./src/features/settings/backup.js",
@@ -43,7 +41,7 @@ const SHELL = [
 ];
 const CDN = [
   "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js",
-  "https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"
+  "https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"
 ];
 
 self.addEventListener("install", event => {
@@ -77,8 +75,8 @@ self.addEventListener("fetch", event => {
     event.respondWith((async () => {
       try {
         const fresh = await fetch(request);
-        if (fresh.ok) { const cache = await caches.open(CACHE_NAME); cache.put("./index.html", fresh.clone()); }   // ไม่เก็บหน้า error/captive portal
-        else { const old = await caches.match("./index.html"); if (old) return old; }
+        const cache = await caches.open(CACHE_NAME);
+        cache.put("./index.html", fresh.clone());
         return fresh;
       } catch (_) {
         return (await caches.match("./index.html")) || Response.error();

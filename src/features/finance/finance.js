@@ -1,7 +1,7 @@
 (function (global) {
   "use strict";
   function create(deps) {
-    const { $, POSApi, toast, fmt, esc, r2, uid, load, hasOpenShift, loadShift, receivingInit } = deps;
+    const { $, POSApi, toast, fmt, esc, r2, uid, load, receivingInit } = deps;
 let finV = "ar", finRows = [], setCid = null;
 async function finLoad() {
   document.querySelectorAll("#fin-seg button").forEach(b => b.classList.toggle("on", b.dataset.v === finV));
@@ -41,7 +41,7 @@ async function settleDrawer(id, name) {
   $("#st-ok").onclick = async () => {
     const amt = parseFloat($("#st-a").value); if (!(amt > 0)) return toast("กรอกจำนวนเงิน"); setCid = setCid || uid();
     const { data: r, error: e } = await POSApi.rpc("settle_party", { p_batch: setCid, p_party: id, p_amount: amt, p_method: $("#st-m").value, p_note: $("#st-n").value.trim() || null });
-    if (e) return toast(e.message); $("#dr").classList.remove("on"); toast(`บันทึกแล้ว คงเหลือ ${fmt(r.remaining || 0)} บาท`); finLoad(); if (hasOpenShift()) loadShift();
+    if (e) return toast(e.message); $("#dr").classList.remove("on"); toast(`บันทึกแล้ว คงเหลือ ${fmt(r.remaining || 0)} บาท`); finLoad();
   };
 }
 function partyForm(p) {

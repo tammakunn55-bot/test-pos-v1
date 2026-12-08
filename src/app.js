@@ -9,6 +9,7 @@ const { $, r2, nf, fmt, esc, uid, ls, clearLocal, isUrl, imgBase, th } = POSRunt
 const ShopContext = POSShopContext.create({ POSApi });
 // sync-queue.js exports a factory only; app code needs the instance bound to this database's local storage.
 const POSSyncQueue = window.POSSyncQueue.create(ls);
+const Sound = window.POSSound.create({ $, storage: ls });
 const POSOfflineCatalog = window.POSOfflineCatalog.create({ namespace: NS });
 const toast = m => { const t = $("#toast"); t.textContent = m; t.style.display = "block"; clearTimeout(toast.k); toast.k = setTimeout(() => t.style.display = "none", 3800); };
 const banner = (h, c) => {
@@ -34,7 +35,7 @@ async function forceShowLogin(openDbCfg = false) {
 }
 
 // ===== ข้อมูลหลัก =====
-let G = new Map(), S = [], SK = [], BC = new Map(), CATS = [], PC = new Map(), PL = new Map(), ME = null, canEdit = false, canMgr = false, DBV = null, AUDIT = null, SKM = new Map(), PW = [];
+let G = new Map(), S = [], SK = [], BC = new Map(), CATS = [], PC = new Map(), PL = new Map(), ME = null, canEdit = false, canMgr = false, DBV = null, SKM = new Map(), PW = [];
 let lastSharedRefreshAt = 0, sharedRefreshInFlight = false, deviceHeartbeatTimer = null, devicePresenceBusy = false;
 const SHARED_REFRESH_MIN_MS = 60000, DEVICE_HEARTBEAT_MIN_MS = 60000, DEVICE_STATUS_MIN_MS = 300000;
 // Device identity and timestamps are local to this browser/device. They are not
@@ -132,8 +133,6 @@ function build(c) {
   });
   SK = S.filter(s => s.units.length && s.active);
   SKM = new Map(SK.map(s => [s.id, s]));
-  AUDIT = POSProductAudit.analyze({ skus: S, productCategories: PC, categoryCount: CATS.length });
-  S.forEach(s => { s.audit = AUDIT.byId.get(s.id) || []; s.auditFix = s.audit.some(t => POSProductAudit.TYPES[t].level !== "info"); });
   const actPt = c.pt.filter(p => p.active !== false);
   PL = new Map(actPt.filter(p => p.kind === "CUSTOMER").map(p => [`${p.name} (#${p.id.slice(0, 4)})`, p.id]));
   SUPS = actPt.filter(p => p.kind === "SUPPLIER"); PN = new Map(c.pt.map(p => [p.id, p.name]));
@@ -145,7 +144,6 @@ function build(c) {
   const sc = $("#scat").value || ls.get("scat", "");
   $("#scat").innerHTML = '<option value="">สินค้าทั้งหมด</option>' + CATS.map(x => `<option value="${x.id}">${esc(x.name)}</option>`).join("") + '<option value="__none__">ยังไม่มีหมวดหมู่</option>';
   $("#scat").value = [...$("#scat").options].some(o => o.value === sc) ? sc : "";
-  auditUi();
 }
 let catalogLoadInFlight = null;
 async function load() {
@@ -180,7 +178,7 @@ async function load() {
   })();
   return catalogLoadInFlight;
 }
-function refresh() { sSearch(); cRender(); pApply(true); info(); catRender(); }
+function refresh() { sSearch(); cRender(); pApply(); info(); catRender(); }
 
 // Multi-device freshness: when this device becomes active again, refresh shared
 // catalog/stock only if there is no in-progress cart or unsent local bill.
@@ -189,7 +187,6 @@ async function refreshSharedData(reason = "focus", force = false) {
   if (!force && Date.now() - lastSharedRefreshAt < SHARED_REFRESH_MIN_MS) return false;
   sharedRefreshInFlight = true;
   try {
-    if (reason !== "startup" && await reloadContext()) info();
     const ok = await load();
     if (ok && reason !== "startup") toast("อัปเดตข้อมูลร้านและสต็อกจากฐานข้อมูลกลางแล้ว");
     return ok;
@@ -197,18 +194,25 @@ async function refreshSharedData(reason = "focus", force = false) {
 }
 
 // ===== หน้าขาย =====
-let hits = [], GV = false, GROUPS = [], HG = [], GX = new Set(), QTY = 1, QW = [], sel = 0, lim = 60, cart = [], method = "CASH", last = ls.get("last", null), busy = false, tab = "sale", saleSearchTimer = null;
+let hits = [], GV = false, GROUPS = [], HG = [], GX = new Set(), QTY = 1, QW = [], sel = 0, lim = Number(ls.get("saleLimit", 60)) || 60, cart = [], method = "CASH", last = ls.get("last", null), busy = false, tab = "sale", saleSearchTimer = null;
 const custId = () => PL.get($("#cust").value.trim()) || null;
 function sSearch() {
   const q = POSProductSearch.parseQuery($("#q").value); QTY = q.qty; QW = q.words;
-  const sc = $("#scat").value, pool = !sc ? SK : SK.filter(s => sc === "__none__" ? !(PC.get(s.g) || { size: 0 }).size : (PC.get(s.g) || new Set()).has(sc));
-  const ranked = q.words.length ? POSProductSearch.search(pool, q.words) : pool;
+  const sc = $("#scat").value, stockMode = $("#sale-stock")?.value || "all", sortMode = $("#sale-sort")?.value || "relevance";
+  const pool = (!sc ? SK : SK.filter(s => sc === "__none__" ? !(PC.get(s.g) || { size: 0 }).size : (PC.get(s.g) || new Set()).has(sc)))
+    .filter(s => stockMode === "available" ? s.stock > 0 : stockMode === "low" ? s.stock > 0 && s.min > 0 && s.stock <= s.min : stockMode === "out" ? s.stock <= 0 : true);
+  let ranked = q.words.length ? POSProductSearch.search(pool, q.words) : [...pool];
+  if (sortMode === "name") ranked.sort((a,b) => POSProductSearch.compare(a,b));
+  else if (sortMode === "price-asc") ranked.sort((a,b) => (a.units[0]?.p || 0) - (b.units[0]?.p || 0));
+  else if (sortMode === "price-desc") ranked.sort((a,b) => (b.units[0]?.p || 0) - (a.units[0]?.p || 0));
+  else if (sortMode === "stock-desc") ranked.sort((a,b) => b.stock - a.stock);
+  lim = Number($("#sale-limit")?.value || ls.get("saleLimit", 60)) || 60;
   if (GV) {   // grouped cards: keyboard order = visual order; start on the best-ranked size so Enter adds it
     GROUPS = POSProductSearch.groupHits(ranked); GX = new Set(); HG = [];
     hits = GROUPS.flatMap(g => g.items); GROUPS.forEach((g, gi) => g.items.forEach(() => HG.push(gi)));
-    sel = Math.max(0, hits.indexOf(ranked[0])); lim = 40;
-  } else { hits = ranked; sel = 0; lim = 60; }
-  $("#cnt").textContent = (q.words.length ? `พบ ${hits.length}/${pool.length}` : `ทั้งหมด ${pool.length}`) + (QTY !== 1 ? ` · จำนวน ×${nf(QTY)}` : "");
+    sel = Math.max(0, hits.indexOf(ranked[0]));
+  } else { hits = ranked; sel = 0; }
+  $("#cnt").textContent = (q.words.length ? `พบ ${hits.length}/${pool.length}` : `ทั้งหมด ${hits.length} รายการ`) + (QTY !== 1 ? ` · จำนวน ×${nf(QTY)}` : "");
   renderQuick(!q.words.length); sRes();
 }
 const CHIP_MAX = 24;
@@ -283,9 +287,6 @@ function clearCart(ask) {
 }
 async function pay() {
   if ($("#pay").disabled) return;
-  // ตรวจสิทธิ์ก่อนรับบิล: เซิร์ฟเวอร์ปฏิเสธทีหลังไม่ได้ ถ้าลูกค้าได้ของไปแล้ว (โดยเฉพาะตอนออฟไลน์)
-  if (disc() > 0 && !POSPermissions.canDiscount(ME)) return msg("บัญชีนี้ไม่มีสิทธิ์ให้ส่วนลด — ล้างช่องส่วนลดหรือให้ผู้จัดการทำรายการ", 1);
-  if (method === "CREDIT" && !POSPermissions.canCredit(ME)) return msg("บัญชีนี้ไม่มีสิทธิ์ขายเชื่อ", 1);
   // Revalidate the exact cart against the central database before accepting a sale.
   // The server-side post_doc RPC remains the final authority and locks SKU rows.
   if (navigator.onLine) {
@@ -324,16 +325,11 @@ async function pay() {
       return;
     }
   } else {
-    const short = cart.filter(l => l.q * l.u.r > l.s.stock);
-    if (short.length && !POSPermissions.canNegStock(ME)) {
-      msg("ออฟไลน์: สต็อกในเครื่องไม่พอสำหรับ " + short.map(l => l.s.name).slice(0, 3).join(", ") + " — ปรับจำนวนก่อน (บัญชีนี้ขายติดลบไม่ได้)", 1);
-      return;
-    }
     msg("ออฟไลน์: บิลจะถูกเก็บรอซิงก์ และสต็อกจะถูกตรวจอีกครั้งเมื่อเชื่อมต่อฐานข้อมูล", 1);
   }
   const t0 = performance.now(), t = total(), pid = method === "CREDIT" ? custId() : null, rv = method === "CASH" ? (parseFloat($("#recv").value) || t) : t;
   const doc = { cid: uid(), pm: method, party: pid, cn: pid ? $("#cust").value : "", disc: disc(), paid: method === "CREDIT" ? 0 : null,
-    sub: r2(sub()), tax: r2(Math.max(0, sub() - disc()) * VAT), tot: t, sold: new Date().toISOString(), recv: rv, chg: method === "CASH" ? r2(Math.max(0, rv - t)) : 0, at: new Date().toLocaleString("th-TH"),
+    sub: r2(sub()), tax: r2(Math.max(0, sub() - disc()) * VAT), tot: t, recv: rv, chg: method === "CASH" ? r2(Math.max(0, rv - t)) : 0, at: new Date().toLocaleString("th-TH"),
     items: cart.map(l => ({ name: l.s.name, v: l.s.v, u: l.u.n, q: l.q, p: l.u.p, a: r2(l.q * l.u.p) })),
     lines: cart.map(l => ({ sku_id: l.s.id, unit_id: l.u.id, qty: l.q })) };
   // Do not mutate/clear the cart until the complete bill is durably stored.
@@ -348,43 +344,27 @@ async function pay() {
   cart = []; ["recv", "disc", "cust"].forEach(i => $("#" + i).value = ""); sSearch(); cRender(); pApply();
   msg(`บันทึกบิล ${fmt(t)} บาท ใน ${Math.round(performance.now() - t0)} มิลลิวินาที`); $("#q").focus(); flush();
 }
-let flushRetry = 0, flushTimer = null;
-function scheduleFlushRetry() {
-  if (flushTimer) return;
-  const wait = Math.min(60000, 3000 * 2 ** Math.min(flushRetry++, 4));
-  flushTimer = setTimeout(() => { flushTimer = null; flush(); }, wait);
-}
-// Web Locks: สองแท็บ/หน้าต่างที่ใช้คิวเดียวกันต้องไม่ส่งบิลพร้อมกัน
 async function flush() {
-  if (busy) return;
-  if (navigator.locks && navigator.locks.request) return navigator.locks.request("smartpos-flush", { ifAvailable: true }, lock => lock ? flushLocked() : undefined);
-  return flushLocked();
-}
-async function flushLocked() {
   if (busy) return; busy = true;
   let committed = false;
   try {
     for (;;) {
       const d = POSSyncQueue.peek(); if (!d) break;
-      const { data, error } = await POSApi.rpc("post_doc", { p_client_id: d.cid, p_type: "SALE", p_party: d.party, p_discount: d.disc, p_pay_method: d.pm, p_paid: d.paid, p_lines: d.lines, p_sold_at: d.sold || null });
+      const { data, error } = await POSApi.rpc("post_doc", { p_client_id: d.cid, p_type: "SALE", p_party: d.party, p_discount: d.disc, p_pay_method: d.pm, p_paid: d.paid, p_lines: d.lines });
       if (error) {
         const m = error.message || "";
         if (/JWT|expired|not authenticated|PGRST30\d/i.test(m) || /^PGRST30\d$/.test(error.code || "")) { msg("เซสชันหมดอายุ ออกจากระบบแล้วเข้าใหม่ (บิลยังอยู่ในเครื่อง ไม่หาย)", 1); break; }
-        const code = String(error.code || ""), status = Number(error.status || 0);
-        // client_id ซ้ำ = เซิร์ฟเวอร์รับบิลนี้ไปแล้ว (เช่นส่งซ้ำจากอีกแท็บ) ไม่ใช่บิลเสีย
-        if (code === "23505" && /client_id/i.test(m + " " + (error.details || ""))) { POSSyncQueue.ack(d.cid); committed = true; continue; }
-        // ข้อผิดพลาดชั่วคราว: เก็บบิลไว้ในคิวแล้วลองใหม่อัตโนมัติ ห้ามย้ายไป "ไม่สำเร็จ"
-        const transient = (!code && /fetch|network|Failed|timeout/i.test(m)) || /^(40001|40P01|57014|53\d\d|08\d\d|PGRST00[0-3])$/.test(code)
-          || status >= 500 || /deadlock|statement timeout|could not serialize|too many connections/i.test(m);
-        if (transient) { if (code || status) msg("เซิร์ฟเวอร์ยังไม่พร้อม (" + (code || status) + ") บิลยังอยู่ในเครื่อง จะลองส่งใหม่อัตโนมัติ", 1); scheduleFlushRetry(); break; }
+        if (!error.code && /fetch|network|Failed/i.test(m)) break;
         POSSyncQueue.reject(d, m);
+        Sound.error();
         msg("เซิร์ฟเวอร์ปฏิเสธบิล: " + m + " (เก็บข้อมูลไว้ให้ส่งซ้ำได้)", 1);
         await load();
         continue;
       }
-      POSSyncQueue.ack(d.cid); flushRetry = 0;
+      POSSyncQueue.ack(d.cid);
       ls.set("deviceLastUpload", Date.now());
       committed = true;
+      Sound.success();
       if (last && last.cid === d.cid) { last.no = data.doc_no; ls.set("last", last); }
     }
   } finally {
@@ -426,21 +406,21 @@ $("#q").addEventListener("input", () => {
 $("#q").addEventListener("keydown", e => {
   if (saleSearchTimer) { clearTimeout(saleSearchTimer); saleSearchTimer = null; sSearch(); }
   const reveal = () => {   // make sure the selected size is rendered, then scroll it into view
-    if (GV) { const gi = HG[sel], g = GROUPS[gi]; if (gi >= lim) lim = gi + 20; if (g && g.items.length > CHIP_MAX) GX.add(g.id); } else if (sel >= lim) lim += 60;
+    if (GV) { const gi = HG[sel], g = GROUPS[gi]; if (gi >= lim) lim = gi + Number($("#sale-limit").value || 60); if (g && g.items.length > CHIP_MAX) GX.add(g.id); } else if (sel >= lim) lim += Number($("#sale-limit").value || 60);
     sRes(); const on = $("#res .on"); if (on && on.scrollIntoView) on.scrollIntoView({ block: "nearest" });
   };
   if (e.key === "ArrowDown") { sel = Math.min(sel + 1, hits.length - 1); reveal(); e.preventDefault(); }
   else if (e.key === "ArrowUp") { sel = Math.max(sel - 1, 0); reveal(); e.preventDefault(); }
   else if (e.key === "Enter") {
     const q = POSProductSearch.parseQuery(e.target.value), v = q.text, b = BC.get(v);
-    if (b) add(b.s, b.u, q.qty); else { const c = SK.find(s => s.code.toLowerCase() === v.toLowerCase()); if (c) add(c, undefined, q.qty); else if (/^\d{6,}$/.test(v)) toast("ไม่พบบาร์โค้ด " + v + " ในระบบ"); else if (hits[sel] && v) add(hits[sel], undefined, q.qty); }
+    if (b) add(b.s, b.u, q.qty); else { const c = SK.find(s => s.code.toLowerCase() === v.toLowerCase()); if (c) add(c, undefined, q.qty); else if (hits[sel] && v) add(hits[sel], undefined, q.qty); }
   }
 });
 $("#res").addEventListener("click", e => {
   const chip = e.target.closest("button[data-s]");
   if (chip) { const item = SKM.get(chip.dataset.s); if (item) add(item, undefined, QTY); return; }
   const expand = e.target.closest("button[data-x]"); if (expand) { GX.add(expand.dataset.x); sRes(); return; }
-  if (e.target.closest("li[data-more]")) { lim += GV ? 40 : 60; sRes(); return; }
+  if (e.target.closest("li[data-more]")) { lim += Number($("#sale-limit").value || 60); sRes(); return; }
   const li = e.target.closest("li[data-i]"); if (li) add(hits[+li.dataset.i], undefined, QTY);
 });
 $("#quick").addEventListener("click", e => { const b = e.target.closest("button[data-q]"); const item = b && SKM.get(b.dataset.q); if (item) add(item); });
@@ -451,7 +431,7 @@ $("#cart").addEventListener("click", e => {
 $("#cart").addEventListener("change", e => {
   const l = cart[+e.target.dataset.i]; if (!l) return;
   if (e.target.dataset.a === "unit") l.u = l.s.units[+e.target.value];
-  if (e.target.dataset.a === "set") { const v = parseFloat(e.target.value); if (v > 0) l.q = v; } cRender();
+  if (e.target.dataset.a === "set") l.q = Math.max(.01, parseFloat(e.target.value) || 1); cRender();
 });
 $("#methods").addEventListener("click", e => {
   const b = e.target.closest(".m"); if (!b) return; method = b.dataset.m;
@@ -461,11 +441,7 @@ $("#methods").addEventListener("click", e => {
 $("#exact").onclick = () => { $("#recv").value = total(); calc(); };
 $("#r100").onclick = () => { $("#recv").value = Math.ceil(total() / 100) * 100; calc(); };
 $("#pay").onclick = pay; $("#prl").onclick = () => receipt(); $("#clr").onclick = () => clearCart(true);
-$("#failx").onclick = () => {
-  const n = ls.get("fail", []).length;
-  if (!n || !confirm(`ลบรายการบิลที่ไม่สำเร็จ ${n} รายการถาวร?\nบิลเหล่านี้ยังไม่เข้าระบบบัญชี ควรกด "ส่งซ้ำ" หรือจดไว้ก่อน — ลบแล้วกู้คืนไม่ได้`)) return;
-  ls.set("fail", []); showFail(); info();
-};
+$("#failx").onclick = () => { ls.set("fail", []); showFail(); info(); };
 const setView = v => {
   ls.set("view", v); GV = v === "group";
   $("#res").classList.toggle("grid", v === "grid"); $("#res").classList.toggle("grp", GV);
@@ -473,37 +449,76 @@ const setView = v => {
   sSearch();
 };
 $("#scat").onchange = () => { if (saleSearchTimer) { clearTimeout(saleSearchTimer); saleSearchTimer = null; } ls.set("scat", $("#scat").value); sSearch(); };
+["sale-stock", "sale-sort"].forEach(id => $("#" + id).addEventListener("change", sSearch));
+$("#sale-limit").value = String(lim);
+$("#sale-limit").addEventListener("change", () => { lim = Number($("#sale-limit").value) || 60; ls.set("saleLimit", lim); sRes(); });
 $("#vk").onclick = () => setView("group"); $("#vg").onclick = () => setView("grid"); $("#vl").onclick = () => setView("list");
 
 // ===== หน้าสินค้า =====
-let rows = [], psel = new Set(); const RH = 40;
+let rows = [], psel = new Set(), curEdit = null, RH = 56;
+const mobileMq = window.matchMedia("(max-width:700px)");
+// Row height is owned here and pushed to CSS (--rh) so the virtual scroller and the real rows can never drift apart.
+function syncRowHeight() { RH = mobileMq.matches ? 72 : 56; $("#vp").style.setProperty("--rh", RH + "px"); }
 let psort = { key: "name", dir: 1 }, psortExplicit = false;
 const PSORT = {
   code: (a, b) => (a.code < b.code ? -1 : a.code > b.code ? 1 : 0), name: POSProductSearch.compare,
   v: (a, b) => POSProductSearch.sizeCompare(a.v, b.v) || POSProductSearch.compare(a, b),
   price: (a, b) => (a.units[0]?.p || 0) - (b.units[0]?.p || 0), stock: (a, b) => a.stock - b.stock
 };
-function pApply(keepScroll) {
+const stockState = POSInventoryCore.stockState;   // shared with the receiving picker (see inventory-core.js)
+const hasImg = s => isUrl(s.img);
+const PCHIPS = [
+  { id: "all", label: "ทั้งหมด", test: () => true, set: () => ["", ""] },
+  { id: "out", label: "หมด", warn: 1, test: s => s.stock <= 0, set: () => ["", "out"] },
+  { id: "low", label: "ใกล้หมด", warn: 1, test: s => s.min > 0 && s.stock > 0 && s.stock <= s.min, set: () => ["", "low"] },
+  { id: "neg", label: "ติดลบ", warn: 1, test: s => s.stock < 0, set: () => ["", "neg"] },
+  { id: "noimg", label: "ไม่มีรูป", test: s => !hasImg(s), set: () => ["no", ""] }
+];
+function pChips() {
+  const box = $("#pstat"); if (!box) return;
+  const im = $("#pim").value, st = $("#pst").value, none = !im && !st;
+  const n = PCHIPS.map(c => S.reduce((t, s) => t + (c.test(s) ? 1 : 0), 0));
+  box.innerHTML = PCHIPS.map((c, i) => {
+    const [ci, cs] = c.set(), on = c.id === "all" ? none && !$("#pq").value && !$("#pg").value && !$("#pcat").value : (ci || cs) && ci === im && cs === st;
+    return `<button type="button" class="${on ? "on" : ""}${c.warn && n[i] ? " warn" : ""}" data-chip="${c.id}" aria-pressed="${on}">${c.label} <b>${nf(n[i])}</b></button>`;
+  }).join("");
+}
+function pFiltered() { return !!($("#pq").value.trim() || $("#pg").value.trim() || $("#pcat").value || $("#pim").value || $("#pst").value); }
+function pApply(prune) {
   const w = POSProductSearch.words($("#pq").value), g = $("#pg").value.trim().toLowerCase(), c = $("#pcat").value, m = $("#pim").value, st = $("#pst").value; PW = w;
   const impCount = S.filter(s => s.isImp).length;
   const cb = $("#pclean");
   if (cb) {
     cb.style.display = impCount > 0 ? "" : "none";
-    cb.textContent = `ล้างสินค้าซ้ำ (${impCount})`;
+    cb.textContent = `ล้างรายการ IMP (${impCount})`;
   }
   const ca = $("#pclearall"); if (ca) ca.style.display = isOwner() && S.length ? "" : "none";
   const pinCard = $("#pin-card"); if (pinCard) pinCard.style.display = isOwner() ? "" : "none";
   rows = POSInventoryCore.filterSkus({ skus: S, words: w, group: g, category: c, imageMode: m, productCategories: PC, stockMode: st });
   if (w.length && m !== "dup") rows = POSProductSearch.rank(rows, w);   // best match first while searching
   if (psort.key && (!w.length || psortExplicit)) rows = rows.slice().sort((a, b) => psort.dir * PSORT[psort.key](a, b));
-  if (!keepScroll) $("#vp").scrollTop = 0;   // รีเฟรชข้อมูลเบื้องหลังต้องไม่ดีดตารางกลับไปบนสุด
-  pPaint();
+  // A filter change must not leave hidden rows selected: bulk delete / archive would otherwise act on items the user cannot see.
+  if (prune && psel.size) { const vis = new Set(rows.map(x => x.id)); [...psel].forEach(id => { if (!vis.has(id)) psel.delete(id); }); }
+  const clr = $("#pclr"); if (clr) clr.style.display = pFiltered() ? "" : "none";
+  const sm = $("#psortm"), sv = `${psort.key || "name"}:${psort.key ? psort.dir : 1}`; if (sm && [...sm.options].some(o => o.value === sv)) sm.value = sv;
+  pChips(); syncRowHeight();
+  $("#vp").scrollTop = 0; pPaint();
+}
+function pRow(s) {
+  const stt = stockState(s), isSel = psel.has(s.id), u0 = s.units[0], extra = s.units.length > 1 ? s.units.length - 1 : 0;
+  const tags = (s.active === false ? '<span class="tag low">ปิดใช้งาน</span>' : "") + (s.isDup ? '<span class="tag low">ชื่อซ้ำ</span>' : "");
+  const meta = `${esc(s.code)}${s.v ? " · " + esc(s.v) : ""}${s.active === false ? " · ปิดใช้งาน" : ""}`;
+  const stockTxt = stt && s.active !== false ? `<span class="tag st-${stt.k}">${stt.t}</span>` : "";
+  return `<div class="rw ${isSel ? "s" : ""}${curEdit === s.id ? " cur" : ""}${s.active === false ? " inactive" : ""}" data-id="${s.id}" role="row" tabindex="0" aria-selected="${isSel}"><input type="checkbox" data-k="${s.id}" ${isSel ? "checked" : ""} aria-label="เลือก ${esc(s.code)}"><span class="c-th">${rowThumb(s)}</span><span class="c-code">${POSProductSearch.highlight(s.code, PW, esc)}</span><span class="c-name"><b title="${esc(s.name)}">${POSProductSearch.highlight(s.name, PW, esc)}</b><span class="tags">${tags}</span></span><span class="c-var">${POSProductSearch.highlight(s.v, PW, esc) || '<span class="m">—</span>'}</span><span class="c-meta">${meta}</span><span class="c-price r"><b>${fmt(u0?.p || 0)}</b>${extra ? `<small>+${extra} หน่วย</small>` : `<small>/${esc(u0?.n || s.unit)}</small>`}</span><span class="c-stock r"><b class="${stt && stt.k !== "low" ? "low" : ""}">${nf(s.stock)}</b>${stockTxt || `<small>${esc(s.unit)}</small>`}</span></div>`;
 }
 function pPaint() {
   const v = $("#vp"), a = Math.max(0, Math.floor(v.scrollTop / RH) - 6), b = Math.min(rows.length, Math.ceil((v.scrollTop + v.clientHeight) / RH) + 6);
   $("#sp").style.height = rows.length * RH + "px"; $("#win").style.transform = `translateY(${a * RH}px)`;
-  $("#win").innerHTML = rows.slice(a, b).map(s => `<div class="rw ${psel.has(s.id) ? "s" : ""}" data-id="${s.id}"><input type="checkbox" data-k="${s.id}" ${psel.has(s.id) ? "checked" : ""} aria-label="เลือก ${esc(s.code)}"><span>${rowThumb(s)}</span><span>${POSProductSearch.highlight(s.code, PW, esc)}</span><span>${POSProductSearch.highlight(s.name, PW, esc)}${s.active === false ? ' <span class="tag low">ปิดใช้งาน</span>' : ""}${s.isDup ? ' <span class="tag low">ชื่อซ้ำ</span>' : ""}${auditTags(s)}${s.auditFix ? `<span class="low" title="${esc(s.audit.filter(t => POSProductAudit.TYPES[t].level !== "info").map(t => POSProductAudit.TYPES[t].label).join(", "))}"> ⚠</span>` : ""}</span><span>${POSProductSearch.highlight(s.v, PW, esc)}</span><span class="r">${fmt(s.units[0]?.p || 0)}</span><span class="r ${s.stock < 0 || (s.min > 0 && s.stock <= s.min) ? "low" : ""}">${nf(s.stock)}</span></div>`).join("");
-  $("#pcnt").textContent = `แสดง ${nf(rows.length)} จาก ${nf(S.length)} รายการ · ${nf(G.size)} กลุ่ม`;
+  $("#win").innerHTML = rows.slice(a, b).map(pRow).join("") || (rows.length ? "" : `<div class="empty">${S.length ? "ไม่พบสินค้าตามตัวกรอง · กด “ล้างตัวกรอง” เพื่อดูทั้งหมด" : "ยังไม่มีสินค้า กด “+ เพิ่มสินค้า” หรือ “นำเข้าไฟล์”"}</div>`);
+  let vis = 0; if (psel.size) for (const x of rows) if (psel.has(x.id)) vis++;
+  const all = $("#all"); all.checked = rows.length > 0 && vis === rows.length; all.indeterminate = vis > 0 && vis < rows.length;
+  const hidden = psel.size - vis;
+  $("#pcnt").innerHTML = `<span>แสดง ${nf(rows.length)} จาก ${nf(S.length)} รายการ · ${nf(G.size)} กลุ่ม</span><span>${psel.size ? `เลือกไว้ ${nf(psel.size)}${hidden > 0 ? ` (ซ่อนอยู่ ${nf(hidden)})` : ""}` : "แตะแถวเพื่อแก้ไข · ติ๊กช่องเพื่อเลือกหลายรายการ"}</span>`;
   $("#sel").classList.toggle("on", psel.size > 0); $("#sn").textContent = `เลือก ${psel.size} รายการ`;
   ["padd", "pimp", "pclean", "gadd", "gnew", "grem", "gdel", "gactive", "bgrid", "bset", "bunit", "bvar"].forEach(i => { if ($("#" + i)) $("#" + i).disabled = !canEdit; });
 }
@@ -529,105 +544,25 @@ $("#pclean").onclick = async () => {
   try {
     const { skipped } = await deleteSkusWithReport(targets.map(s => s.id), "ล้างรายการ IMP");
     await load();
-    if (skipped.length && isOwner()) await archiveOrForceDelete(skipped.map(x => x.id), `รายการ IMP ${nf(skipped.length)} รายการติดประวัติ จึงยังไม่ถูกลบ`);
+    if (skipped.length && isOwner()) await forceDeleteWithPin(skipped.map(x => x.id), `รายการ IMP ${nf(skipped.length)} รายการติดประวัติ จึงยังไม่ถูกลบ`);
   } catch (e) {
     toast("ลบไม่สำเร็จ: " + (e.message || e));
   } finally {
     b.disabled = false;
-    b.textContent = "ล้างสินค้าซ้ำ";
+    b.textContent = `ล้างรายการ IMP (${S.filter(s => s.isImp).length})`;
   }
 };
 // ===== ตรวจสอบข้อมูลสินค้า =====
 function isOwner() { return !!ME && String(ME.role || "").toUpperCase() === "OWNER"; }
-function auditTags(s) {
-  if (!String($("#pim").value).startsWith("audit:") || !s.audit) return "";
-  return s.audit.map(t => ` <span class="tag ${POSProductAudit.TYPES[t].level === "info" ? "" : "low"}">${esc(POSProductAudit.TYPES[t].label)}</span>`).join("");
-}
-function auditUi() {
-  if (!AUDIT) return;
-  const btn = $("#paudit"), sel = $("#pim"), cur = sel.value;
-  btn.textContent = AUDIT.flagged ? `ตรวจสอบข้อมูล (${nf(AUDIT.flagged)})` : "ตรวจสอบข้อมูล ✓";
-  btn.className = AUDIT.errors ? "bad" : "";
-  const old = sel.querySelector("#pim-audit"); if (old) old.remove();
-  const og = document.createElement("optgroup"); og.id = "pim-audit"; og.label = "ตรวจสอบข้อมูล";
-  const opts = [["audit:fix", `ทุกรายการที่ควรแก้ (${nf(AUDIT.flagged)})`]]
-    .concat(POSProductAudit.ORDER.filter(t => AUDIT.counts[t]).map(t => [`audit:${t}`, `${POSProductAudit.TYPES[t].label} (${nf(AUDIT.counts[t])})`]));
-  og.innerHTML = opts.map(([v, l]) => `<option value="${v}">${esc(l)}</option>`).join("");
-  sel.appendChild(og);
-  sel.value = [...sel.options].some(o => o.value === cur) ? cur : "";
-  if ($("#auditp").style.display !== "none") auditPanel();
-}
-function auditPanel() {
-  const box = $("#auditp"), T = POSProductAudit.TYPES, A = AUDIT, lvl = { error: "ต้องแก้", warn: "ควรตรวจ", info: "ข้อมูลเสริม" };
-  const rows = POSProductAudit.ORDER.filter(t => A.counts[t]).map(t => {
-    const extra = t === "NAME_SPACE" ? `<button data-act="fixspace" ${canEdit ? "" : "disabled"}>แก้อัตโนมัติ</button>`
-      : t === "IMP_JUNK" ? `<button class="bad" data-act="cleanimp" ${canEdit ? "" : "disabled"}>ล้างสินค้าซ้ำ (IMP)</button>`
-      : t === "NO_COST" || t === "NO_PRICE" ? `<button data-act="fill" ${canEdit ? "" : "disabled"}>เติมทุน/ราคาอัตโนมัติ</button>`
-      : t === "NAME_HAS_VARIANT" ? `<button data-act="regroup" ${canEdit ? "" : "disabled"}>จัดกลุ่มตามชื่อ</button>` : "";
-    return `<div style="padding:8px 0;border-top:1px solid var(--line)"><div class="row" style="align-items:center;gap:8px"><span class="tag ${T[t].level === "info" ? "" : "low"}">${lvl[T[t].level]}</span><b style="flex:1">${esc(T[t].label)} · ${nf(A.counts[t])}</b><button data-act="view" data-t="${t}">ดูรายการ</button>${extra}</div><div class="m sm">${esc(T[t].hint)}</div></div>`;
-  }).join("");
-  box.innerHTML = `<h2>ตรวจสอบข้อมูลสินค้า</h2>
-  <p class="m sm">ตรวจ ${nf(A.total)} รายการ · ควรแก้ ${nf(A.flagged)} รายการ (จุดที่ต้องแก้ ${nf(A.errors)}) · กด "ดูรายการ" แล้วแตะแถวสินค้าเพื่อแก้ไข ตรวจใหม่อัตโนมัติหลังบันทึก</p>
-  ${rows || '<p class="m">ไม่พบปัญหาในข้อมูลสินค้า ✓</p>'}
-  <div class="row" style="margin-top:10px"><button class="pri" data-act="viewfix" ${A.flagged ? "" : "disabled"}>ดูทุกรายการที่ควรแก้</button><button class="pri" data-act="health">ตรวจสุขภาพและแก้ไขอัตโนมัติ</button><button data-act="regroup" ${canEdit ? "" : "disabled"}>จัดกลุ่มตามชื่อ</button><button data-act="dbcheck">ตรวจฐานข้อมูลจริง</button><button data-act="ledger">ตรวจสต็อกเทียบบัญชีเคลื่อนไหว</button><button data-act="recode" ${canEdit ? "" : "disabled"}>จัดรหัสสินค้าใหม่</button><button data-act="csv">ส่งออกรายงานปัญหา CSV</button><button data-act="close">ปิด</button></div>
-  <div id="audit-out" style="margin-top:8px"></div>`;
-}
-function auditView(type) {
-  $("#pim").value = type; if ($("#pim").value !== type) return toast("ไม่พบรายการในหมวดนี้");
-  $("#auditp").style.display = "none"; pApply(); $("#vp").scrollIntoView({ behavior: "smooth", block: "start" });
-  toast("แตะแถวสินค้าเพื่อแก้ไข");
-}
-function healthPanel() {
-  const out = $("#audit-out"), C = AUDIT.counts, T = POSProductAudit.TYPES;
-  const step = (n, title, count, desc, act, btn) => `<div class="card" style="padding:10px;margin:8px 0"><div class="row" style="justify-content:space-between;gap:8px;align-items:center"><div><b>${n}. ${title}</b> ${count ? `<span class="tag">${nf(count)} รายการ</span>` : '<span class="ok">✓ ปกติ</span>'}<div class="m sm">${desc}</div></div><button data-act="${act}" ${canEdit ? "" : "disabled"}>${btn}</button></div></div>`;
-  const manual = ["NEG_STOCK", "DUP_BARCODE", "LOSS_PRICE", "BAD_BARCODE", "DUP_NAME", "NO_UNIT", "NO_NAME"].filter(t => C[t])
-    .map(t => `<button data-act="view" data-t="${t}">${esc(T[t].label)} (${nf(C[t])})</button>`).join(" ");
-  out.innerHTML = `<div class="card" style="padding:10px;margin-top:10px">
-    <h3>ตรวจสุขภาพข้อมูลสินค้า</h3>
-    <p class="m sm">ทำตามลำดับ 1 → 4 ทุกขั้นมีตัวอย่างให้ตรวจก่อนบันทึก และดาวน์โหลด CSV สำรองก่อนเปลี่ยนข้อมูล ขั้นที่ 4 ควรทำเป็นขั้นสุดท้ายเพราะเปลี่ยนรหัสสินค้า</p>
-    ${step(1, "ล้างช่องว่าง/อักขระซ่อนในชื่อ", C.NAME_SPACE, "ตัดช่องว่างซ้อน/หน้า-หลัง และอักขระมองไม่เห็น", "fixspace", "แก้อัตโนมัติ")}
-    ${step(2, "จัดกลุ่มตามชื่อ", C.NAME_HAS_VARIANT, "ชื่อกลุ่มไม่มีขนาด/ยี่ห้อต่อท้าย สินค้าชื่อเดียวกันรวมเป็นกลุ่มเดียว", "regroup", "จัดกลุ่มตามชื่อ")}
-    ${step(3, "เติมต้นทุน/ราคาขายที่เป็น 0", (C.NO_COST || 0) + (C.NO_PRICE || 0), "ไม่มีทุน → ทุน = 80% ของราคาขาย · ไม่มีราคาขาย → ทุน + 30% (ไม่ทับค่าที่มีอยู่แล้ว)", "fill", "เติมทุน/ราคา")}
-    ${step(4, "เรียงตามตัวอักษรแล้วรันรหัสใหม่", 0, "เรียงกลุ่ม ก–ฮ / A–Z รหัสกลุ่ม G0001… และรหัสสินค้า = รหัสกลุ่ม + ลำดับขนาด (เล็กไปใหญ่)", "alpha", "เรียงและรันรหัส")}
-    ${manual ? `<p class="m sm">ต้องตรวจเอง (ระบบไม่เดาให้ เพราะแก้ผิดกระทบเงิน/สต็อก): ${manual}</p>` : ""}
-    <div class="row" style="margin-top:8px"><button data-act="dbcheck">ตรวจฐานข้อมูลจริง (สต็อกเทียบประวัติ)</button></div>
-  </div>`;
-}
-const money = v => Number(v || 0).toLocaleString("th-TH", { maximumFractionDigits: 2 });
-function fillPanel() {
-  const out = $("#audit-out"), round = !!($("#fill-round") && $("#fill-round").checked);
-  const plan = POSProductHealth.planFill(S, { roundPrice: round }), st = plan.stats;
-  window.POSFillPlan = plan;
-  const rows = plan.items.slice(0, 40).map(i => `<tr><td>${esc(i.code)}</td><td>${esc(i.name)} ${esc(i.variant)}</td><td class="r">${i.cost != null ? `${money(i.oldCost)} → <b>${money(i.cost)}</b>` : "—"}</td><td class="m">${i.units.map(u => `${esc(u.name)}: ${money(u.oldPrice)} → <b>${money(u.price)}</b>`).join("<br>") || "—"}</td></tr>`).join("");
-  out.innerHTML = `<div class="card" style="padding:10px;margin-top:10px">
-    <h3>เติมต้นทุน/ราคาขายที่เป็น 0</h3>
-    <p class="m sm">ไม่มีต้นทุน → ต้นทุน = 80% ของราคาขาย (ต่อหน่วยฐาน) · ไม่มีราคาขาย → ต้นทุน × ขนาดหน่วย + 30% ระบบเติมเฉพาะช่องที่ยังเป็น 0 ไม่ทับค่าที่กรอกไว้ ต้นทุนที่เติมเป็นค่าประมาณ รายงานกำไรจากสินค้านี้ต่อจากนี้จะอิงค่านั้น ควรไล่แก้เป็นต้นทุนจริงเมื่อรับสินค้าครั้งถัดไป</p>
-    <label class="m sm"><input type="checkbox" id="fill-round" ${round ? "checked" : ""}> ปัดราคาขายที่เติมเป็นบาทเต็ม</label>
-    ${plan.items.length ? `<p><b>เติมทุน ${nf(st.cost)} รายการ · เติมราคา ${nf(st.price)} หน่วย</b> (${nf(st.skus)} สินค้า)</p>
-    <div style="overflow:auto;max-height:280px"><table class="lt"><thead><tr><th>รหัส</th><th>สินค้า</th><th>ต้นทุน</th><th>ราคาขาย</th></tr></thead><tbody>${rows}</tbody></table></div>${plan.items.length > 40 ? `<p class="m sm">แสดง 40 จาก ${nf(plan.items.length)} รายการ</p>` : ""}` : '<p class="m">ไม่มีรายการที่เติมอัตโนมัติได้ ✓</p>'}
-    ${plan.skipped.length ? `<p class="low sm"><b>ต้องกรอกเอง ${nf(plan.skipped.length)} รายการ (ข้อมูลไม่พอให้คำนวณ):</b><br>${plan.skipped.slice(0, 15).map(x => `${esc(x.code)} ${esc(x.name)} ${esc(x.variant || "")} — ${esc(x.reason)}`).join("<br>")}</p>` : ""}
-    <button class="bad" id="fill-apply" ${canEdit && plan.items.length ? "" : "disabled"}>ยืนยันเติมทุน/ราคา ${nf(st.skus)} สินค้า</button>
-  </div>`;
-  $("#fill-round").onchange = fillPanel;
-  $("#fill-apply")?.addEventListener("click", applyFill);
-}
-async function applyFill() {
-  const plan = window.POSFillPlan; if (!plan || !canEdit || !plan.items.length) return toast("ไม่มีสิทธิ์หรือไม่มีแผน");
-  if (!confirm(`เติมต้นทุน ${nf(plan.stats.cost)} รายการ และราคาขาย ${nf(plan.stats.price)} หน่วย?\nระบบเติมเฉพาะช่องที่ยังเป็น 0 และดาวน์โหลด CSV สำรองก่อน`)) return;
-  const b = $("#fill-apply"); if (b) b.disabled = true;
-  if (!(await ensureBackup("products_backup_before_fill_"))) { if (b) b.disabled = false; return; }
-  const total = { cost_filled: 0, prices_filled: 0 }; let failed = "";
-  for (let i = 0; i < plan.items.length; i += 300) {
-    toast(`กำลังเติม ${nf(Math.min(i + 300, plan.items.length))}/${nf(plan.items.length)}`);
-    const { data, error } = await POSApi.rpc("fill_missing_cost_price", { p_plan: plan.items.slice(i, i + 300).map(x => ({ sku: x.id, cost: x.cost, units: x.units.map(u => ({ id: u.id, price: u.price })) })) });
-    if (error) { failed = error.message; break; }
-    total.cost_filled += Number(data.cost_filled || 0); total.prices_filled += Number(data.prices_filled || 0);
-  }
-  window.POSFillPlan = null; await load(); fillPanel();
-  toast(failed ? "เติมไม่สำเร็จ (ต้องรัน db/FULL-INSTALL-1.6.3.sql (รันซ้ำได้)): " + failed : `เติมต้นทุน ${nf(total.cost_filled)} · ราคา ${nf(total.prices_filled)} หน่วย`);
+// ===== จัดกลุ่มและเรียงรหัสสินค้า (ขนาดต่างๆ ของสินค้าเดียวกันอยู่กลุ่มเดียว รหัสเรียงต่อกัน) =====
+function groupToolsPanel() {
+  $("#grouptools").innerHTML = `<h2>จัดกลุ่มและเรียงรหัสสินค้า</h2>
+  <p class="m sm">ทำตามลำดับ 1 → 2 ขั้น 1 รวมสินค้าชื่อเดียวกันต่างขนาดเป็นกลุ่มเดียว (ใช้ช่อง "ยี่ห้อ/สี/ขนาด" ตัดขนาดออกจากชื่อ) ขั้น 2 ให้รหัสเรียงต่อกันในกลุ่ม เช่น G0012-01, G0012-02, G0012-03 ทุกขั้นมีตัวอย่างให้ตรวจก่อนยืนยัน และดาวน์โหลด CSV สำรองให้อัตโนมัติ</p>
+  <div class="row"><button class="pri" data-act="regroup" ${canEdit ? "" : "disabled"}>1. จัดกลุ่มตามชื่อ</button><button class="pri" data-act="alpha" ${canEdit ? "" : "disabled"}>2. เรียงและรันรหัสใหม่</button><button data-act="close">ปิด</button></div>
+  <div id="gt-out" style="margin-top:8px"></div>`;
 }
 function alphaPanel() {
-  const out = $("#audit-out"), plan = POSProductHealth.alphaPlan([...G.values()], S);
+  const out = $("#gt-out"), plan = POSProductHealth.alphaPlan([...G.values()], S);
   window.POSAlphaPlan = plan;
   const rows = plan.rows.slice(0, 40).map(r => `<tr><td><b>${esc(r.name)}</b></td><td>${esc(r.oldCode)} → <b>${esc(r.newCode)}</b></td><td class="r">${nf(r.count)}</td><td>${r.count ? `${esc(r.newCode)}01${r.count > 1 ? "–" + String(r.count).padStart(2, "0") : ""}` : "—"}</td></tr>`).join("");
   out.innerHTML = `<div class="card" style="padding:10px;margin-top:10px">
@@ -645,16 +580,16 @@ async function applyAlpha() {
   if (!confirm(`เรียงกลุ่มตามตัวอักษรและสร้างรหัสใหม่ ${nf(plan.order.length)} กลุ่ม?\nรหัสสินค้าเดิมจะเปลี่ยนทั้งหมด (ป้ายราคาที่พิมพ์ไว้ต้องพิมพ์ใหม่)\nบิล สต็อก บาร์โค้ด และรูปไม่เปลี่ยน ระบบดาวน์โหลด CSV สำรองก่อน`)) return;
   if (!confirm("ยืนยันอีกครั้ง: ต้องการเปลี่ยนรหัสสินค้าทั้งหมดจริงหรือไม่?")) return;
   const b = $("#alpha-apply"); if (b) b.disabled = true;
-  if (!(await ensureBackup("products_backup_before_alpha_recode_"))) { if (b) b.disabled = false; return; }
+  exportProductsCsv("products_backup_before_alpha_recode_"); await new Promise(r => setTimeout(r, 800));
   try {
     const { data, error } = await POSApi.rpc("recode_alphabetical", { p_order: plan.order, p_confirm: "ยืนยันเรียงตามตัวอักษรและสร้างรหัสใหม่" });
     if (error) throw error;
     toast(`รันรหัสใหม่แล้ว ${nf(data.groups)} กลุ่ม · ${nf(data.skus)} สินค้า`);
     window.POSAlphaPlan = null; await load(); alphaPanel();
-  } catch (e) { toast("รันรหัสไม่สำเร็จ (ต้องรัน db/FULL-INSTALL-1.6.3.sql (รันซ้ำได้)): " + (e.message || e)); if (b) b.disabled = false; }
+  } catch (e) { toast("รันรหัสไม่สำเร็จ (ต้องรัน db/migrations/health-fix-recode-1.2.2.sql): " + (e.message || e)); if (b) b.disabled = false; }
 }
 function regroupPanel() {
-  const out = $("#audit-out"), plan = POSProductRegroup.plan(S, G), st = plan.stats;
+  const out = $("#gt-out"), plan = POSProductRegroup.plan(S, G), st = plan.stats;
   window.POSRegroupPlan = plan;
   const rows = plan.items.slice(0, 40).map(i => `<tr><td><b>${esc(i.name)}</b>${i.rename ? ' <span class="tag">เปลี่ยนชื่อ</span>' : ""}</td><td class="r">${nf(i.count)}</td><td class="m">${i.sample.map(esc).join("<br>")}</td></tr>`).join("");
   out.innerHTML = `<div class="card" style="padding:10px;margin-top:10px">
@@ -672,7 +607,8 @@ async function applyRegroup() {
   const plan = window.POSRegroupPlan; if (!plan || !canEdit || !plan.items.length) return toast("ไม่มีสิทธิ์หรือไม่มีแผนจัดกลุ่ม");
   if (!confirm(`จัดกลุ่มสินค้า ${nf(plan.stats.items)} กลุ่ม?\nย้ายสินค้า ${nf(plan.stats.moved)} รายการ เปลี่ยนชื่อกลุ่ม ${nf(plan.stats.renamed)} และลบกลุ่มว่าง ${nf(plan.stats.groupsRemoved)}\n\nระบบจะดาวน์โหลด CSV สำรองสินค้าก่อน บิล สต็อก และบาร์โค้ดไม่เปลี่ยน แต่รหัสของสินค้าที่ย้ายจะเปลี่ยนเป็นรหัสกลุ่มใหม่`)) return;
   const b = $("#regroup-apply"); if (b) b.disabled = true;
-  if (!(await ensureBackup("products_backup_before_regroup_"))) { if (b) b.disabled = false; return; }
+  exportProductsCsv("products_backup_before_regroup_");
+  await new Promise(r => setTimeout(r, 800));
   const total = { items: 0, moved: 0, renamed: 0, groups_removed: 0 }; let failed = "";
   for (let i = 0; i < plan.items.length; i += 100) {
     toast(`กำลังจัดกลุ่ม ${nf(Math.min(i + 100, plan.items.length))}/${nf(plan.items.length)}`);
@@ -681,110 +617,17 @@ async function applyRegroup() {
     Object.keys(total).forEach(k => { total[k] += Number(data[k] || 0); });
   }
   window.POSRegroupPlan = null; await load(); regroupPanel();
-  if (failed) toast("จัดกลุ่มไม่สำเร็จ (ต้องรัน db/FULL-INSTALL-1.6.3.sql (รันซ้ำได้)): " + failed);
+  if (failed) toast("จัดกลุ่มไม่สำเร็จ (ต้องรัน db/migrations/regroup-by-name-1.2.1.sql): " + failed);
   else toast(`จัดกลุ่มแล้ว ${nf(total.items)} กลุ่ม · ย้าย ${nf(total.moved)} รายการ · ลบกลุ่มว่าง ${nf(total.groups_removed)}`);
 }
-function recodePanel() {
-  const out = $("#audit-out");
-  out.innerHTML = `<div class="card" style="padding:10px;margin-top:10px">
-    <h3>จัดรหัสสินค้าใหม่</h3>
-    <p class="m sm">ระบบจะเรียงตามชื่อสินค้า ก–ฮ และเรียงขนาดในกลุ่มจากเล็กไปใหญ่ (1/2 → 3/4 → 1 → 1-1/4, 4 หุน = 1/2 นิ้ว) แล้วแสดงตัวอย่าง 30 รายการให้ตรวจสอบ รหัสภายใน (UUID), บาร์โค้ด, สต็อก และประวัติเอกสารจะไม่เปลี่ยน</p>
-    <div class="row"><select id="recode-mode" aria-label="รูปแบบรหัสใหม่">
-      <option value="GLOBAL">เลขลำดับรวมทั้งร้าน — P000001</option>
-      <option value="GROUP">แยกตามกลุ่ม เรียงตามขนาด — G000101, G000102 (รหัสกลุ่ม + ลำดับ 2 หลัก)</option>
-      <option value="CATEGORY">แยกตามหมวดหมู่ — PVC-0001</option>
-    </select><button class="pri" id="recode-preview">แสดงตัวอย่าง</button></div>
-    <div id="recode-result" class="sm" style="margin-top:8px"></div>
-  </div>`;
-  $("#recode-preview").onclick = previewRecode;
-}
-async function previewRecode() {
-  const out = $("#recode-result"), mode = $("#recode-mode").value, btn = $("#recode-preview");
-  btn.disabled = true; out.textContent = "กำลังสร้างตัวอย่าง...";
-  try {
-    const { data, error } = await POSApi.rpc("preview_sku_recode", { p_mode: mode });
-    if (error) throw error;
-    const samples = Array.isArray(data?.samples) ? data.samples : [];
-    window.POSRecodePreview = { mode, total: Number(data?.total || 0), samples };
-    out.innerHTML = `<p><b>พบ ${nf(data.total)} รายการ</b> · ตัวอย่าง ${nf(samples.length)} รายการ</p>
-      <div style="overflow:auto;max-height:260px"><table class="lt"><thead><tr><th>ชื่อสินค้า</th><th>รหัสเดิม</th><th>รหัสใหม่</th></tr></thead><tbody>${samples.map(x => `<tr><td>${esc(x.name)} ${esc(x.variant || "")}</td><td>${esc(x.old_code || "—")}</td><td><b>${esc(x.new_code)}</b></td></tr>`).join("")}</tbody></table></div>
-      <p class="m sm">ตัวอย่างนี้ยังไม่เปลี่ยนข้อมูลจริง ${data.total > samples.length ? `แสดงเพียง 30 จาก ${nf(data.total)} รายการ` : ""}</p>
-      <button class="bad" id="recode-apply" ${canEdit && data.total ? "" : "disabled"}>ยืนยันใช้รหัสใหม่นี้กับ ${nf(data.total)} รายการ</button>`;
-    $("#recode-apply")?.addEventListener("click", applyRecode);
-  } catch (e) { out.textContent = "สร้างตัวอย่างไม่ได้: " + (e.message || e); }
-  finally { btn.disabled = false; }
-}
-async function applyRecode() {
-  const preview = window.POSRecodePreview;
-  if (!preview || !canEdit) return toast("ไม่มีสิทธิ์หรือไม่มีตัวอย่างรหัส");
-  if (!confirm(`ยืนยันสร้างรหัสสินค้าใหม่ ${nf(preview.total)} รายการ?\n\nระบบจะเปลี่ยนเฉพาะรหัสที่แสดงในตารางสินค้า ไม่เปลี่ยน UUID, บาร์โค้ด, ยอดสต็อก, บิลเก่า, ใบรับสินค้า หรือประวัติการเคลื่อนไหว\n\nควรส่งออก CSV สำรองก่อนดำเนินการ`)) return;
-  if (!confirm("ยืนยันอีกครั้ง: ต้องการบันทึกรหัสสินค้าใหม่จริงหรือไม่?")) return;
-  const b = $("#recode-apply"); if (b) b.disabled = true;
-  try {
-    const { data, error } = await POSApi.rpc("recode_skus", { p_mode: preview.mode, p_confirm: "ยืนยันสร้างรหัสสินค้าใหม่" });
-    if (error) throw error;
-    toast(`สร้างรหัสใหม่สำเร็จ ${nf(data?.updated || 0)} รายการ`);
-    window.POSRecodePreview = null; await load(); recodePanel();
-  } catch (e) { toast("สร้างรหัสใหม่ไม่สำเร็จ: " + (e.message || e)); if (b) b.disabled = false; }
-}
-async function auditDatabaseIntegrity() {
-  const out = $("#audit-out"); out.textContent = "กำลังตรวจข้อมูลจากฐานข้อมูล...";
-  try {
-    const { data, error } = await POSApi.rpc("product_integrity_check");
-    if (error) throw error;
-    const checks = [
-      ["สินค้าไม่มีหน่วยขาย", Number(data.missing_units || 0), "NO_UNIT", "เพิ่มหน่วยขายและกำหนดราคา"],
-      ["หน่วยขายราคาศูนย์/ติดลบ", Number(data.zero_price_units || 0), "NO_PRICE", "ตรวจราคาขายและแก้ในหน้าสินค้า"],
-      ["สต็อกติดลบ", Number(data.negative_stock || 0), "NEG_STOCK", "ตรวจนับจริงก่อนปรับสต็อก"],
-      ["บาร์โค้ดซ้ำข้ามสินค้า/หน่วย", Number(data.barcode_duplicates || 0), "DUP_BARCODE", "ตรวจบาร์โค้ดแต่ละรายการ แล้วแก้เฉพาะตัวที่ผิด"],
-      ["สต็อกไม่ตรงบัญชีเคลื่อนไหว", Number(data.stock_mismatches || 0), "LEDGER", "ตรวจรายการเคลื่อนไหวก่อนปรับยอด"]
-    ];
-    const rows = checks.map(([label,count,type,fix]) => `<div class="row" style="padding:7px 0;border-top:1px solid var(--line);gap:8px"><b style="flex:1">${esc(label)}</b><b class="${count ? "low" : "good"}">${nf(count)}</b><span class="m sm">${esc(fix)}</span>${type === "LEDGER" ? `<button data-act="ledger">ดูรายการ</button>` : `<button data-act="viewtype" data-type="${type}">ดู/แก้รายการ</button>`}</div>`).join("");
-    out.innerHTML = `<h3>ผลตรวจฐานข้อมูล</h3><p class="m sm">ตรวจ ${nf(data.sku_count || 0)} SKU · ${dateLabel(data.checked_at)} · การตรวจนี้ไม่แก้ไขหรือลบข้อมูล</p>${rows}
-      ${(data.duplicate_samples || []).length ? `<details><summary>ตัวอย่างบาร์โค้ดซ้ำ</summary><pre>${esc(data.duplicate_samples.map(x => `${x.barcode} (${x.uses} จุด)`).join("\n"))}</pre></details>` : ""}
-      ${(data.stock_samples || []).length ? `<details><summary>ตัวอย่างสต็อกไม่ตรง (สูงสุด 20)</summary><pre>${esc(data.stock_samples.map(x => `${x.code}: สต็อก ${x.stock} / บัญชี ${x.ledger}`).join("\n"))}</pre></details>` : ""}`;
-  } catch (e) {
-    out.textContent = "ตรวจฐานข้อมูลไม่ได้: " + (e.message || e) + " · หากยังไม่ได้ติดตั้ง migration 1.1.7 ให้รันไฟล์ product-catalog-maintenance-1.1.7.sql ก่อน";
-  }
-}
-async function auditLedger() {
-  const out = $("#audit-out"); out.textContent = "กำลังตรวจ...";
-  const { data, error } = await POSApi.from("stock_check").select("id,code,stock,ledger").limit(200);
-  if (error) { out.textContent = "ตรวจไม่ได้: " + error.message; return; }
-  if (!data.length) { out.innerHTML = '<span class="m">สต็อกตรงกับบัญชีเคลื่อนไหวทุกรายการ ✓</span>'; return; }
-  const by = new Map(S.map(x => [x.id, x]));
-  out.innerHTML = `<p class="m sm">พบ ${nf(data.length)}${data.length === 200 ? "+" : ""} รายการที่สต็อกไม่ตรงกับบัญชีเคลื่อนไหว แตะแถวเพื่อเปิดหน้าแก้ไข แล้วใช้ "ปรับสต็อก"</p>` +
-    data.map(r => `<div class="row" data-edit="${r.id}" style="gap:10px;padding:6px 0;border-top:1px solid var(--line);cursor:pointer"><span>${esc(r.code)}</span><span style="flex:1">${esc((by.get(r.id) || {}).name || "")}</span><span>สต็อก ${nf(r.stock)} / บัญชี ${nf(r.ledger)}</span></div>`).join("");
-}
-async function auditFixSpaces() {
-  if (!canEdit) return toast("ไม่มีสิทธิ์แก้ไข");
-  const fx = POSProductAudit.spaceFixes(S), total = fx.groups.length + fx.variants.length;
-  if (!total) return toast("ไม่พบช่องว่างที่ต้องแก้");
-  if (!confirm(`แก้ช่องว่างเกิน/อักขระซ่อนอัตโนมัติ\n• ชื่อกลุ่ม ${nf(fx.groups.length)} กลุ่ม\n• ยี่ห้อ/สี/ขนาด ${nf(fx.variants.length)} รายการ\nแก้เฉพาะช่องว่าง ตัวอักษรอื่นไม่เปลี่ยน ดำเนินการต่อหรือไม่?`)) return;
-  const jobs = [...fx.groups.map(g => () => POSApi.from("products").update({ name: g.name }).eq("id", g.id)),
-    ...fx.variants.map(v => () => POSApi.from("skus").update({ variant: v.variant }).eq("id", v.id))];
-  let done = 0, fail = 0;
-  for (let i = 0; i < jobs.length; i += 10) {
-    (await Promise.all(jobs.slice(i, i + 10).map(job => job()))).forEach(r => { if (r.error) fail++; else done++; });
-  }
-  toast(fail ? `แก้แล้ว ${nf(done)} รายการ ไม่สำเร็จ ${nf(fail)}` : `แก้ช่องว่างแล้ว ${nf(done)} รายการ`);
-  await load();
-}
-function auditCsv() {
-  const T = POSProductAudit.TYPES, lines = [["รหัสสินค้า", "ชื่อสินค้า", "ยี่ห้อ/สี/ขนาด", "บาร์โค้ด", "ต้นทุน", "ราคาขาย", "คงเหลือ", "ปัญหาที่พบ"].join(",")];
-  S.filter(x => x.audit && x.audit.length).forEach(x => lines.push([x.code, x.name, x.v, x.bc, x.cost, x.units[0]?.p || 0, x.stock, x.audit.map(t => T[t].label).join(" | ")].map(csvCell).join(",")));
-  if (lines.length === 1) return toast("ไม่พบปัญหาให้ส่งออก");
-  downloadCsv(`product_audit_${dstr(new Date())}.csv`, lines);
-}
-$("#paudit").onclick = () => {
-  const box = $("#auditp"); if (!AUDIT) return toast("ยังไม่มีข้อมูลสินค้า");
-  if (box.style.display === "none") { auditPanel(); box.style.display = ""; box.scrollIntoView({ behavior: "smooth", block: "nearest" }); } else box.style.display = "none";
+
+$("#pgroup").onclick = () => {
+  const box = $("#grouptools");
+  if (box.style.display === "none") { groupToolsPanel(); box.style.display = ""; box.scrollIntoView({ behavior: "smooth", block: "nearest" }); } else box.style.display = "none";
 };
-$("#auditp").addEventListener("click", e => {
-  const ed = e.target.closest("[data-edit]"); if (ed) { edit(ed.dataset.edit); return; }
+$("#grouptools").addEventListener("click", e => {
   const b = e.target.closest("button[data-act]"); if (!b) return;
-  ({ view: () => auditView("audit:" + b.dataset.t), viewfix: () => auditView("audit:fix"), ledger: auditLedger,
-    fixspace: auditFixSpaces, regroup: regroupPanel, health: healthPanel, fill: fillPanel, alpha: alphaPanel, csv: auditCsv, cleanimp: () => $("#pclean").click(), close: () => { $("#auditp").style.display = "none"; } })[b.dataset.act]?.();
+  ({ regroup: regroupPanel, alpha: alphaPanel, close: () => { $("#grouptools").style.display = "none"; } })[b.dataset.act]?.();
 });
 
 // ===== PIN ลบสินค้ารวมประวัติ (เฉพาะเจ้าของ) =====
@@ -801,29 +644,17 @@ function askDialog({ title, note, fields, okText = "ยืนยัน", danger 
 const pinMessage = r => r.reason === "locked" ? "PIN ถูกล็อกชั่วคราว (ใส่ผิดครบ 5 ครั้ง) ลองใหม่หลัง " + new Date(r.locked_until).toLocaleTimeString("th-TH")
   : r.reason === "no_pin" ? "ยังไม่ได้ตั้ง PIN: ไปที่ ตั้งค่า → PIN ลบสินค้า" : `PIN ไม่ถูกต้อง (เหลืออีก ${r.remaining} ครั้ง)`;
 // Deletes SKUs INCLUDING their history after the owner types the PIN (checked by the database, 5 wrong tries = 15 min lock).
-async function archiveOrForceDelete(ids, why) {
-  ids = [...new Set(ids)]; if (!ids.length || !isOwner()) return;
-  const archive = confirm(`${why}\n\nแนะนำ: "ปิดใช้งาน" ${nf(ids.length)} รายการแทนการลบ — ประวัติบิล สต็อก และบัญชียังครบ สินค้าจะไม่แสดงในหน้าขาย\n\nตกลง = ปิดใช้งาน (แนะนำ)\nยกเลิก = ไปขั้นตอนลบรวมประวัติ (ต้องใช้ PIN, กู้คืนจากแอปไม่ได้)`);
-  if (!archive) { await forceDeleteWithPin(ids, why); return; }
-  let done = 0, err = "";
-  for (let i = 0; i < ids.length; i += 200) {
-    const r = await POSApi.from("skus").update({ active: false }).in("id", ids.slice(i, i + 200)).select("id");
-    if (r.error) { err = r.error.message; break; }
-    done += (r.data || []).length;
-  }
-  await load();
-  toast(err ? `ปิดใช้งานได้ ${nf(done)} รายการ แล้วหยุด: ${err}` : `ปิดใช้งาน ${nf(done)} รายการแล้ว (ประวัติครบถ้วน)`);
-}
 async function forceDeleteWithPin(ids, why) {
   if (!isOwner()) { toast("การลบรวมประวัติทำได้เฉพาะเจ้าของ (OWNER)"); return false; }
   ids = [...new Set(ids)]; if (!ids.length) return false;
   const st = await POSApi.rpc("delete_pin_status");
-  if (st.error) { toast("ตรวจ PIN ไม่ได้ (ต้องรัน db/FULL-INSTALL-1.6.3.sql (รันซ้ำได้)): " + st.error.message); return false; }
+  if (st.error) { toast("ตรวจ PIN ไม่ได้ (ต้องรัน db/migrations/product-order-pin-images-1.2.0.sql): " + st.error.message); return false; }
   if (!st.data || !st.data.has_pin) { toast("ยังไม่ได้ตั้ง PIN ลบสินค้า: ไปที่ ตั้งค่า → PIN ลบสินค้า ก่อน"); return false; }
   if (!confirm(`${why}\n\nลบรวมประวัติ ${nf(ids.length)} รายการ?\n• บิล/ใบรับ/ใบสั่งซื้อเดิมยังอยู่ ยอดรวมไม่เปลี่ยน แต่บรรทัดของสินค้านี้จะหายไปจากเอกสาร\n• รายงานกำไรตามสินค้าจะขาดข้อมูลส่วนนี้\n• ลบแล้วกู้คืนไม่ได้ (นอกจาก Restore ไฟล์สำรอง)\n\nระบบจะดาวน์โหลด CSV สำรองสินค้าก่อน และแนะนำให้ดาวน์โหลด Full Business Backup ไว้ด้วย`)) return false;
   const a = await askDialog({ title: "ใส่ PIN เพื่อลบรวมประวัติ", note: `รายการที่จะลบ ${nf(ids.length)}`, fields: [{ id: "pin", label: "PIN (ตัวเลข 6-12 หลัก)" }], okText: "ลบรวมประวัติ", danger: true });
   if (!a) return false;
-  if (!(await ensureBackup("products_backup_before_force_delete_"))) return false;
+  exportProductsCsv("products_backup_before_force_delete_");
+  await new Promise(r => setTimeout(r, 800));
   const total = { deleted: 0, doc_lines: 0, po_lines: 0, stock_moves: 0, documents: 0 };
   let stopped = "";
   for (let i = 0; i < ids.length; i += 500) {
@@ -841,7 +672,7 @@ async function forceDeleteWithPin(ids, why) {
 $("#pin-set").onclick = async () => {
   if (!isOwner()) return toast("เฉพาะเจ้าของ (OWNER) เท่านั้น");
   const st = await POSApi.rpc("delete_pin_status");
-  if (st.error) return toast("ต้องรัน db/FULL-INSTALL-1.6.3.sql (รันซ้ำได้) ก่อน: " + st.error.message);
+  if (st.error) return toast("ต้องรัน db/migrations/product-order-pin-images-1.2.0.sql ก่อน: " + st.error.message);
   const has = !!(st.data && st.data.has_pin);
   const a = await askDialog({ title: has ? "เปลี่ยน PIN ลบสินค้า" : "ตั้ง PIN ลบสินค้า", note: "ตัวเลข 6-12 หลัก ใช้ยืนยันการลบสินค้ารวมประวัติ (เก็บแบบแฮชในฐานข้อมูล อ่านกลับไม่ได้)",
     fields: [...(has ? [{ id: "old", label: "PIN เดิม" }] : []), { id: "n1", label: "PIN ใหม่" }, { id: "n2", label: "ยืนยัน PIN ใหม่" }], okText: "บันทึก PIN" });
@@ -864,7 +695,8 @@ $("#pclearall").onclick = async () => {
   const b = $("#pclearall"); b.disabled = true;
   try {
     b.textContent = "กำลังสำรองไฟล์...";
-    if (!(await ensureBackup("products_backup_before_clear_"))) return;
+    exportProductsCsv("products_backup_before_clear_");
+    await new Promise(r => setTimeout(r, 800));
     let deleted = 0, kept = 0;
     for (let guard = 0; guard < 500; guard++) {
       b.textContent = `กำลังล้าง... ลบแล้ว ${nf(deleted)}`;
@@ -874,10 +706,10 @@ $("#pclearall").onclick = async () => {
       if (!data.remaining || !data.deleted) break;
     }
     alert(`ล้างสินค้าเสร็จแล้ว\nลบ ${nf(deleted)} รายการ\nคงไว้เพราะมีประวัติบิล/สต็อก ${nf(kept)} รายการ\n(ไฟล์สำรองอยู่ในโฟลเดอร์ดาวน์โหลด)`);
-    if (kept > 0 && isOwner()) { await load(); await archiveOrForceDelete(S.map(s => s.id), `เหลือสินค้า ${nf(kept)} รายการที่ติดประวัติหรือถูกป้องกัน`); }
+    if (kept > 0 && isOwner()) { await load(); await forceDeleteWithPin(S.map(s => s.id), `เหลือสินค้า ${nf(kept)} รายการที่ติดประวัติหรือถูกป้องกัน`); }
   } catch (e) {
     const missing = /could not find the function|PGRST202/i.test(e.message || "");
-    alert("ล้างสินค้าไม่สำเร็จ: " + (missing ? "ฐานข้อมูลยังไม่มีฟังก์ชัน clear_all_products ให้รัน db/FULL-INSTALL-1.6.3.sql (รันซ้ำได้) (หรือ FULL-INSTALL) ใน Supabase SQL Editor ก่อน" : (e.message || e)));
+    alert("ล้างสินค้าไม่สำเร็จ: " + (missing ? "ฐานข้อมูลยังไม่มีฟังก์ชัน clear_all_products ให้รัน db/migrations/clear-products-1.1.5.sql (หรือ FULL-INSTALL) ใน Supabase SQL Editor ก่อน" : (e.message || e)));
   } finally {
     b.disabled = false; b.textContent = "ล้างสินค้าทั้งหมด"; await load();
   }
@@ -897,7 +729,7 @@ $("#gdel").onclick = async () => {
   try {
     const { skipped } = await deleteSkusWithReport(ids, "ลบสินค้า");
     psel.clear(); await load();
-    if (skipped.length && isOwner()) await archiveOrForceDelete(skipped.map(x => x.id), `มี ${nf(skipped.length)} รายการที่ติดประวัติหรือถูกป้องกัน จึงยังไม่ถูกลบ`);
+    if (skipped.length && isOwner()) await forceDeleteWithPin(skipped.map(x => x.id), `มี ${nf(skipped.length)} รายการที่ติดประวัติหรือถูกป้องกัน จึงยังไม่ถูกลบ`);
   } catch (e) {
     toast("ลบไม่สำเร็จ: " + (e.message || e));
   } finally { $("#gdel").disabled = false; }
@@ -935,14 +767,37 @@ $("#bvar").onclick = () => {
   Bulk.openVariants(sel[0]);
 };
 $("#bgrp").onclick = () => { const groups = new Set(selSkus().map(s => s.g)); S.forEach(s => { if (groups.has(s.g)) psel.add(s.id); }); pPaint(); };
-$("#vp").addEventListener("scroll", pPaint, { passive: true }); window.addEventListener("resize", pPaint);
+$("#vp").addEventListener("scroll", pPaint, { passive: true }); window.addEventListener("resize", () => { syncRowHeight(); pPaint(); });
 $("#win").addEventListener("click", e => {
   const k = e.target.dataset.k; if (k) { psel.has(k) ? psel.delete(k) : psel.add(k); pPaint(); return; }
   const r = e.target.closest(".rw"); if (r) edit(r.dataset.id);
 });
-$("#all").addEventListener("change", e => { e.target.checked ? rows.forEach(s => psel.add(s.id)) : psel.clear(); pPaint(); });
-let tm; ["pq", "pg"].forEach(i => $("#" + i).addEventListener("input", () => { clearTimeout(tm); tm = setTimeout(pApply, 150); }));
-["pcat", "pim", "pst"].forEach(i => $("#" + i).addEventListener("change", pApply));
+$("#win").addEventListener("keydown", e => {   // keyboard: Enter opens the row, Space toggles its checkbox, arrows move between rows
+  const r = e.target.closest && e.target.closest(".rw"); if (!r || e.target.tagName === "INPUT") return;
+  if (e.key === "Enter") { e.preventDefault(); edit(r.dataset.id); }
+  else if (e.key === " ") { e.preventDefault(); const id = r.dataset.id; psel.has(id) ? psel.delete(id) : psel.add(id); pPaint(); const n = $(`#win .rw[data-id="${id}"]`); if (n) n.focus(); }
+  else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+    e.preventDefault(); const i = rows.findIndex(x => x.id === r.dataset.id), t = rows[i + (e.key === "ArrowDown" ? 1 : -1)]; if (!t) return;
+    const v = $("#vp"), top = (i + (e.key === "ArrowDown" ? 1 : -1)) * RH; if (top < v.scrollTop) v.scrollTop = top; else if (top + RH > v.scrollTop + v.clientHeight) v.scrollTop = top + RH - v.clientHeight;
+    pPaint(); const n = $(`#win .rw[data-id="${t.id}"]`); if (n) n.focus();
+  }
+});
+$("#all").addEventListener("change", e => { e.target.checked ? rows.forEach(s => psel.add(s.id)) : rows.forEach(s => psel.delete(s.id)); pPaint(); });
+let tm; ["pq", "pg"].forEach(i => $("#" + i).addEventListener("input", () => { clearTimeout(tm); tm = setTimeout(() => pApply(true), 150); }));
+["pcat", "pim", "pst"].forEach(i => $("#" + i).addEventListener("change", () => pApply(true)));
+$("#pclr").onclick = () => { ["pq", "pg", "pcat", "pim", "pst"].forEach(i => $("#" + i).value = ""); pApply(true); };
+$("#pstat").addEventListener("click", e => {
+  const b = e.target.closest("[data-chip]"); if (!b) return;
+  const c = PCHIPS.find(x => x.id === b.dataset.chip); if (!c) return;
+  if (c.id === "all") ["pq", "pg", "pcat"].forEach(i => $("#" + i).value = "");
+  const [im, st] = c.set(); $("#pim").value = im; $("#pst").value = st; pApply(true);
+});
+$("#psortm").addEventListener("change", e => {
+  const [k, d] = e.target.value.split(":"); psort = { key: k, dir: Number(d) }; psortExplicit = true;
+  document.querySelectorAll(".hd [data-sort]").forEach(x => { x.textContent = x.dataset.l + (psort.key === x.dataset.sort ? (psort.dir === 1 ? " ▲" : " ▼") : ""); });
+  pApply();
+});
+mobileMq.addEventListener && mobileMq.addEventListener("change", () => { syncRowHeight(); pPaint(); });
 document.querySelectorAll(".hd [data-sort]").forEach(h => {
   h.dataset.l = h.textContent; h.style.cursor = "pointer"; h.setAttribute("role", "button"); h.title = "กดเพื่อเรียงลำดับ";
   if (h.dataset.sort === psort.key) h.textContent = h.dataset.l + " ▲";
@@ -983,6 +838,7 @@ $("#padd").onclick = () => {
   </div>
   <label>รูปภาพสินค้า (ไม่บังคับ)</label><input type="file" id="n_img" accept="image/*">
   <div class="row" style="margin-top:14px"><button class="pri" id="nsave">บันทึกสินค้า</button><button id="nclose">ปิด</button></div>`;
+  $("#dr").oninput = null; $("#dr").onchange = null; editDirty = false; curEdit = null;
   $("#dr").classList.add("on");
   $("#nclose").onclick = () => $("#dr").classList.remove("on");
   $("#nsave").onclick = async () => {
@@ -1009,16 +865,18 @@ $("#padd").onclick = () => {
         p_stock: parseFloat($("#n_stk").value) || 0,
         p_min_stock: parseFloat($("#n_min").value) || 0,
         p_category: $("#n_cat").value.trim() || null,
-        p_image_url: imgUrl,
-        p_strict: true   // บาร์โค้ด/ชื่อ+รุ่นซ้ำ ต้องแจ้งเตือน ไม่ใช่ทับของเดิมเงียบๆ
+        p_image_url: imgUrl
       };
       const scode = $("#n_scode").value.trim() || null;
       if (scode && S.some(x => x.code.toLowerCase() === scode.toLowerCase())) {
         throw new Error("รหัสสินค้านี้มีอยู่แล้ว กรุณาใช้รหัสอื่นหรือแก้ไขสินค้ารายการเดิม");
       }
-      args.p_sku_code = scode;
       const { data, error } = await POSApi.rpc("upsert_product_item", args);
       if (error) throw error;
+      if (scode) {
+        const codeResult = await POSApi.rpc("set_sku_code", { p_sku_id: data.id, p_sku_code: scode });
+        if (codeResult.error) throw codeResult.error;
+      }
       $("#dr").classList.remove("on");
       toast(`เพิ่มสินค้าสำเร็จ รหัส: ${data.code} · บาร์โค้ด: ${data.barcode}`);
       await load();
@@ -1035,11 +893,6 @@ function downloadCsv(name, lines) {
   const blob = new Blob(["\uFEFF" + lines.join("\n")], { type: "text/csv;charset=utf-8;" });
   const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = name; a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 30000);
-}
-async function ensureBackup(prefix) {
-  exportProductsCsv(prefix);
-  await new Promise(r => setTimeout(r, 600));
-  return confirm("ไฟล์สำรองสินค้า (CSV) ถูกดาวน์โหลดแล้วใช่หรือไม่? (ตรวจที่แถบ/โฟลเดอร์ดาวน์โหลด)\nกด 'ตกลง' เพื่อทำต่อ — 'ยกเลิก' เพื่อหยุด");
 }
 function exportProductsCsv(prefix = "products_") {
   const header = ["รหัสกลุ่ม", "รหัสสินค้า", "ชื่อสินค้า", "ยี่ห้อ/สี/ขนาด", "บาร์โค้ด", "หน่วยฐาน", "ต้นทุน", "ราคาขาย", "คงเหลือ", "ขั้นต่ำ", "หมวดหมู่", "ลิงก์รูปภาพ"];
@@ -1080,6 +933,7 @@ $("#pimp").onclick = () => {
     <div id="imp-log" class="sm" style="margin-top:8px"></div>
   </div>
   <div class="row" style="margin-top:14px"><button id="imp-cx">ปิด</button></div>`;
+  $("#dr").oninput = null; $("#dr").onchange = null; editDirty = false; curEdit = null;
   $("#dr").classList.add("on");
   $("#imp-cx").onclick = () => $("#dr").classList.remove("on");
 
@@ -1163,10 +1017,14 @@ $("#pimp").onclick = () => {
       const existingSku = r.sku_code
         ? S.find(s => s.code.toLowerCase() === r.sku_code.toLowerCase())
         : null;
-      if (existingSku) args.p_sku_id = existingSku.id; else args.p_sku_code = r.sku_code || null;
-      const { error } = await POSApi.rpc("upsert_product_item", args);
+      if (existingSku) args.p_sku_id = existingSku.id;
+      const { data, error } = await POSApi.rpc("upsert_product_item", args);
       if (error) { fail++; errs.push(`แถว ${i + 2} (${r.name}): ${error.message}`); }
-      else ok++;
+      else if (r.sku_code && !existingSku) {
+        const codeResult = await POSApi.rpc("set_sku_code", { p_sku_id: data.id, p_sku_code: r.sku_code });
+        if (codeResult.error) { fail++; errs.push(`แถว ${i + 2} (${r.name}): ${codeResult.error.message}`); }
+        else ok++;
+      } else ok++;
     }
     log.innerHTML = `<b style="color:var(--ok)">นำเข้าสำเร็จ ${ok} รายการ</b>` +
       (fail ? `<br><b class="low">ไม่สำเร็จ ${fail} รายการ:</b><br><small class="low">${errs.slice(0, 10).map(esc).join("<br>")}</small>` : "");
@@ -1235,27 +1093,50 @@ $("#pimp").onclick = () => {
 
 // ===== แก้ไขสินค้า =====
 const unitRow = (u, i, ro) => `<div class="ut" data-id="${u.id || ""}"><input value="${esc(u.n)}" placeholder="ชื่อหน่วย" ${ro}><input type="number" step="any" value="${u.r}" ${i === 0 ? "disabled" : ro}><input type="number" step="any" value="${u.p}" ${ro}>${i === 0 ? "<span></span>" : `<button class="xu" ${ro} aria-label="ลบหน่วย">×</button>`}</div>`;
-function edit(id) {
-  const s = S.find(x => x.id === id), ro = canEdit ? "" : "disabled";
-  $("#dr").innerHTML = `<h2>${esc(s.code)}</h2><div class="m">กลุ่ม ${esc(s.gcode)} · สต็อก ${nf(s.stock)} ${esc(s.unit)}${s.img && !isUrl(s.img) ? ` · อ้างอิงรูปเดิม: <b>${esc(s.img)}</b>` : ""}</div>
+let editDirty = false;
+function closeEdit(force) {
+  if (!force && editDirty && !confirm("มีการแก้ไขที่ยังไม่บันทึก ต้องการปิดโดยไม่บันทึกใช่หรือไม่?")) return false;
+  $("#dr").classList.remove("on"); editDirty = false; curEdit = null; pPaint(); return true;
+}
+function edit(id, fromNav) {
+  const s = S.find(x => x.id === id); if (!s) return;
+  if (!fromNav && curEdit && curEdit !== id && editDirty && !confirm("มีการแก้ไขที่ยังไม่บันทึก ต้องการเปิดสินค้าอื่นโดยไม่บันทึกใช่หรือไม่?")) return;
+  const ro = canEdit ? "" : "disabled", idx = rows.findIndex(x => x.id === id), prev = idx > 0 ? rows[idx - 1] : null, next = idx >= 0 && idx < rows.length - 1 ? rows[idx + 1] : null;
+  const stt = stockState(s);
+  curEdit = id; editDirty = false;
+  $("#dr").innerHTML = `<div class="dr-nav"><button id="e_prev" type="button" ${prev ? "" : "disabled"} aria-label="สินค้าก่อนหน้า">‹ ก่อนหน้า</button><span class="sp">${idx >= 0 ? `${nf(idx + 1)} / ${nf(rows.length)} ตามตัวกรอง` : "ไม่อยู่ในตัวกรองปัจจุบัน"}</span><button id="e_next" type="button" ${next ? "" : "disabled"} aria-label="สินค้าถัดไป">ถัดไป ›</button></div>
+  <h2>${esc(s.code)} ${s.active === false ? '<span class="tag low">ปิดใช้งาน</span>' : ""}</h2><div class="m">กลุ่ม ${esc(s.gcode)} · สต็อก <b class="${stt && stt.k !== "low" ? "low" : ""}">${nf(s.stock)}</b> ${esc(s.unit)}${stt ? ` <span class="tag st-${stt.k}">${stt.t}</span>` : ""}${s.img && !isUrl(s.img) ? ` · อ้างอิงรูปเดิม: <b>${esc(s.img)}</b>` : ""}</div>
   <div class="row"><button id="e_addvar" ${ro}>+ เพิ่มขนาด/แบบในกลุ่มนี้</button></div><label>ชื่อกลุ่ม (มีผลกับทุกตัวในกลุ่ม)</label><input id="e_g" value="${esc(s.name)}" ${ro}>
   <label>รูปกลุ่ม (ใช้ร่วมกันทุกตัวในกลุ่ม)</label><div style="display:flex;gap:10px;align-items:center"><img id="pv" src="${isUrl(s.img) ? esc(s.img) : ""}" alt="" class="th" style="width:72px;height:72px" onerror="this.style.visibility='hidden'"><div style="flex:1"><input type="file" id="imgf" accept="image/*" ${ro}><div class="m sm" id="imgs"></div></div></div>
-  <label>ยี่ห้อ/สี/ขนาด</label><input id="e_v" value="${esc(s.v)}" ${ro}><label>บาร์โค้ด</label><input id="e_b" value="${esc(s.bc)}" ${ro}>
-  <label>ต้นทุนต่อหน่วยฐาน</label><input id="e_c" type="number" step="any" value="${s.cost}" ${ro}>
+  <label>ยี่ห้อ/สี/ขนาด</label><input id="e_v" value="${esc(s.v)}" ${ro}><label>บาร์โค้ด</label><input id="e_b" value="${esc(s.bc)}" inputmode="numeric" ${ro}>
+  <div class="row"><div><label>ต้นทุนต่อหน่วยฐาน</label><input id="e_c" type="number" min="0" step="any" inputmode="decimal" value="${s.cost}" ${ro}></div><div><label>จุดสั่งซื้อขั้นต่ำ (เตือนใกล้หมด)</label><input id="e_min" type="number" min="0" step="any" inputmode="decimal" value="${s.min}" ${ro}></div></div>
   <label>หน่วยขาย (แถวแรก = หน่วยฐาน/หน่วยนับสต็อก · อัตราส่วน = หน่วยฐานต่อ 1 หน่วยนี้)</label><div id="us">${s.units.map((u, i) => unitRow(u, i, ro)).join("")}</div>
   <div class="row"><button id="uadd" ${ro}>เพิ่มหน่วยย่อย</button><label style="margin:0;display:flex;gap:6px;align-items:center">บวกเพิ่ม %<input id="mk" type="number" value="10" style="width:64px" ${ro}></label><button id="ucalc" ${ro}>คำนวณราคาย่อย</button></div>
   <label>หมวดหมู่ของกลุ่ม</label><div id="e_cats" style="display:flex;flex-wrap:wrap;gap:8px">${CATS.map(c => `<label style="margin:0;display:flex;gap:4px;align-items:center;color:var(--ink)"><input type="checkbox" data-c="${c.id}" style="width:auto" ${(PC.get(s.g) || new Set()).has(c.id) ? "checked" : ""} ${ro}>${esc(c.name)}</label>`).join("") || '<span class="m sm">ยังไม่มีหมวดหมู่ (เพิ่มที่แท็บตั้งค่า)</span>'}</div>
+  <label class="dr-check"><input id="e_act" type="checkbox" ${s.active !== false ? "checked" : ""} ${ro}> เปิดใช้งาน (แสดงในหน้าขาย)</label>
   <label>ปรับสต็อก (นับจริง เป็นหน่วยฐาน: ${esc(s.unit)})</label><div class="row"><input id="e_stk" type="number" step="any" inputmode="decimal" placeholder="จำนวนที่นับได้" ${ro}><input id="e_stkn" placeholder="เหตุผล" ${ro}><button id="e_stkb" ${ro}>ปรับสต็อก</button></div>
-  <div class="row"><button class="pri" id="esave" ${ro}>บันทึก</button><button id="eclose">ปิด</button></div>${canEdit ? "" : '<p class="m">บัญชีนี้ดูได้อย่างเดียว</p>'}`;
-  $("#dr").classList.add("on");
-  $("#uadd").onclick = () => $("#us").insertAdjacentHTML("beforeend", unitRow({ n: "", r: 1, p: 0 }, 9, ""));
-  $("#us").onclick = e => { if (e.target.classList.contains("xu")) e.target.closest(".ut").remove(); };
-  $("#ucalc").onclick = () => { const R = [...$("#us").children], b = +R[0].children[2].value, m = 1 + (+$("#mk").value || 0) / 100; R.slice(1).forEach(r => r.children[2].value = Math.ceil(b * (+r.children[1].value) * m)); };
-  $("#eclose").onclick = () => $("#dr").classList.remove("on"); $("#e_addvar").onclick = () => { $("#dr").classList.remove("on"); Bulk.openVariants(s); }; $("#esave").onclick = () => save(s); $("#imgf").onchange = e => upImg(s, e.target.files[0]);
+  <div class="row dr-foot"><button class="pri" id="esave" ${ro}>บันทึก</button>${next ? `<button id="esavenext" ${ro}>บันทึกและถัดไป ›</button>` : ""}<button id="eclose">ปิด</button></div>${canEdit ? "" : '<p class="m">บัญชีนี้ดูได้อย่างเดียว</p>'}`;
+  $("#dr").classList.add("on"); $("#dr").scrollTop = 0;
+  const dirty = () => { if ($("#e_g")) editDirty = true; };   // ignore events once another module has replaced the drawer
+  $("#dr").oninput = dirty; $("#dr").onchange = dirty;
+  $("#uadd").onclick = () => { $("#us").insertAdjacentHTML("beforeend", unitRow({ n: "", r: 1, p: 0 }, 9, "")); dirty(); };
+  $("#us").onclick = e => { if (e.target.classList.contains("xu")) { e.target.closest(".ut").remove(); dirty(); } };
+  $("#ucalc").onclick = () => { const R = [...$("#us").children], b = +R[0].children[2].value, m = 1 + (+$("#mk").value || 0) / 100; R.slice(1).forEach(r => r.children[2].value = Math.ceil(b * (+r.children[1].value) * m)); dirty(); };
+  $("#eclose").onclick = () => closeEdit();
+  $("#e_addvar").onclick = () => { if (!closeEdit()) return; Bulk.openVariants(s); };
+  $("#esave").onclick = () => save(s);
+  if ($("#esavenext")) $("#esavenext").onclick = () => save(s, next.id);
+  $("#imgf").onchange = e => upImg(s, e.target.files[0]);
+  const go = t => { if (!t) return; if (editDirty && !confirm("มีการแก้ไขที่ยังไม่บันทึก ต้องการไปสินค้าอื่นโดยไม่บันทึกใช่หรือไม่?")) return; edit(t.id, true); };
+  $("#e_prev").onclick = () => go(prev); $("#e_next").onclick = () => go(next);
+  // keep the row being edited visible in the (virtual) table behind the drawer
+  if (idx >= 0) { const v = $("#vp"), top = idx * RH; if (top < v.scrollTop || top + RH > v.scrollTop + v.clientHeight) v.scrollTop = Math.max(0, top - RH * 2); }
+  pPaint();
   $("#e_stkb").onclick = async () => {
     const v = $("#e_stk").value; if (v === "") return toast("กรอกจำนวนที่นับได้");
+    if (!isFinite(parseFloat(v))) return toast("จำนวนที่นับได้ไม่ถูกต้อง");
     const { data, error } = await POSApi.rpc("adjust_stock", { p_client_id: uid(), p_sku: s.id, p_counted: parseFloat(v), p_note: $("#e_stkn").value.trim() || null });
-    if (error) return toast(error.message); toast(`ปรับสต็อกแล้ว (${data.delta > 0 ? "+" : ""}${nf(data.delta)})`); $("#dr").classList.remove("on"); await load();
+    if (error) return toast(error.message); toast(`ปรับสต็อกแล้ว (${data.delta > 0 ? "+" : ""}${nf(data.delta)})`); closeEdit(true); await load();
   };
 }
 // One picture per group, always at p/<group id>.jpg (ASCII, unaffected by code renumbering). upsert replaces the old picture; ?v= defeats the long browser cache.
@@ -1267,10 +1148,8 @@ async function putGroupImage(group, blob) {
 }
 async function shrink(file, max = 800) {
   const bmp = await createImageBitmap(file), k = Math.min(1, max / Math.max(bmp.width, bmp.height)), c = document.createElement("canvas");
-  c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
-  const ctx = c.getContext("2d"); ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, c.width, c.height);   // JPEG ไม่มีความโปร่งใส: กันพื้นดำ
-  ctx.drawImage(bmp, 0, 0, c.width, c.height);
-  return new Promise((res, rej) => c.toBlob(b => b ? res(b) : rej(new Error("แปลงรูปไม่สำเร็จ (ไฟล์ใหญ่หรือรูปแบบไม่รองรับ)")), "image/jpeg", .82));
+  c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k); c.getContext("2d").drawImage(bmp, 0, 0, c.width, c.height);
+  return new Promise(r => c.toBlob(r, "image/jpeg", .82));
 }
 async function upImg(s, file) {
   if (!file) return; const st = $("#imgs"); if (!canEdit) { st.textContent = "ไม่มีสิทธิ์แก้ไข"; return; } st.textContent = "กำลังย่อและอัปโหลด...";
@@ -1279,35 +1158,43 @@ async function upImg(s, file) {
     $("#pv").src = url; $("#pv").style.visibility = "visible"; st.textContent = "อัปโหลดแล้ว"; await load();
   } catch (e) { st.textContent = "ไม่สำเร็จ: " + (e.message || e); }
 }
-async function save(s) {
-  const b = $("#esave"); b.disabled = true; const errs = [], chk = r => { if (r.error) errs.push(r.error.message); };
-  const name = $("#e_g").value.trim(), R = [...$("#us").children].map(r => ({ id: r.dataset.id, n: r.children[0].value.trim(), r: +r.children[1].value || 1, p: +r.children[2].value || 0 })).filter(u => u.n);
-  if (!R.length) { b.disabled = false; return toast("ต้องมีหน่วยฐานอย่างน้อย 1 หน่วย"); }
-  if (name && name !== s.name) chk(await POSApi.from("products").update({ name }).eq("id", s.g));
-  chk(await POSApi.from("skus").update({ variant: $("#e_v").value.trim(), barcode: $("#e_b").value.trim() || null, base_unit: R[0].n, cost: +$("#e_c").value || 0 }).eq("id", s.id));
+async function save(s, thenId) {
+  const b = $("#esave"), b2 = $("#esavenext"); const lock = v => { b.disabled = v; if (b2) b2.disabled = v; };
+  lock(true); const errs = [], chk = r => { if (r.error) errs.push(r.error.message); };
+  const fail = m => { lock(false); toast(m); return false; };
+  const name = $("#e_g").value.trim(), cost = $("#e_c").value.trim() === "" ? 0 : Number($("#e_c").value), min = $("#e_min").value.trim() === "" ? 0 : Number($("#e_min").value), bc = $("#e_b").value.trim(), active = $("#e_act").checked;
+  const R = [...$("#us").children].map(r => ({ id: r.dataset.id, n: r.children[0].value.trim(), r: +r.children[1].value || 1, p: +r.children[2].value || 0 })).filter(u => u.n);
+  if (!R.length) return fail("ต้องมีหน่วยฐานอย่างน้อย 1 หน่วย");
+  if (!name) return fail("ชื่อกลุ่มสินค้าต้องไม่ว่าง");
+  if (!isFinite(cost) || cost < 0) return fail("ต้นทุนต้องเป็นตัวเลขตั้งแต่ 0 ขึ้นไป");
+  if (!isFinite(min) || min < 0) return fail("จุดสั่งซื้อขั้นต่ำต้องเป็นตัวเลขตั้งแต่ 0 ขึ้นไป");
+  if (R.some(u => u.p < 0)) return fail("ราคาขายต้องไม่ติดลบ");
+  if (R.some((u, i) => i > 0 && !(u.r > 0))) return fail("อัตราส่วนหน่วยย่อยต้องมากกว่า 0");
+  const names = R.map(u => u.n.toLowerCase()); if (new Set(names).size !== names.length) return fail("ชื่อหน่วยขายซ้ำกัน กรุณาตั้งชื่อให้ต่างกัน");
+  if (bc) { const dup = S.find(x => x.id !== s.id && x.active !== false && (x.bc === bc || x.units.some(u => u.bc === bc))); if (dup) return fail(`บาร์โค้ดนี้ซ้ำกับ ${dup.code} (${dup.name}) กรุณาตรวจสอบ`); }
+  if (name !== s.name) chk(await POSApi.from("products").update({ name }).eq("id", s.g));
+  const upd = await POSApi.from("skus").update({ variant: $("#e_v").value.trim(), barcode: bc || null, base_unit: R[0].n, cost, min_stock: min }).eq("id", s.id).select("id");
+  if (upd.error) errs.push(upd.error.message); else if (!Array.isArray(upd.data) || !upd.data.length) errs.push("บันทึกสินค้าไม่สำเร็จ (ไม่มีสิทธิ์หรือไม่พบข้อมูล)");
+  if (active !== (s.active !== false)) { const r = await POSApi.rpc("set_skus_active", { p_ids: [s.id], p_active: active }); if (r.error) errs.push(r.error.message); }
   const cats = [...document.querySelectorAll("#e_cats input:checked")].map(x => x.dataset.c), old = [...(PC.get(s.g) || [])];
   if (cats.length !== old.length || cats.some(c => !old.includes(c))) chk(await POSApi.rpc("set_product_categories", { p_product: s.g, p_cats: cats }));
   const keep = new Set(R.map(u => u.id).filter(Boolean));
   for (const u of s.units) if (!keep.has(u.id)) { const r = await POSApi.from("units").delete().eq("id", u.id); if (r.error) errs.push(`ลบหน่วย ${u.n} ไม่ได้ (อาจถูกใช้ในบิลแล้ว): ${r.error.message}`); }
   for (const [i, u] of R.entries()) { const row = { name: u.n, ratio: i === 0 ? 1 : u.r, price: u.p }; chk(u.id ? await POSApi.from("units").update(row).eq("id", u.id) : await POSApi.from("units").insert({ ...row, sku_id: s.id })); }
-  b.disabled = false; if (errs.length) return toast(errs[0]); $("#dr").classList.remove("on"); toast("บันทึกแล้ว"); await load();
+  lock(false); await load();   // reload even on partial failure so the table shows what was really saved
+  if (errs.length) { toast(errs[0]); if (curEdit === s.id) edit(s.id, true); return; }
+  editDirty = false; toast("บันทึกแล้ว");
+  if (thenId && S.some(x => x.id === thenId)) edit(thenId, true); else closeEdit(true);
 }
 
 // ===== Feature module: system diagnostics =====
 $("#wipe").onclick = () => {
-  const n = ls.get("out", []).length, f = ls.get("fail", []).length;
-  if (n + f && !confirm(`ในเครื่องมีบิลรอส่ง ${n} รายการ และบิลที่ไม่สำเร็จ ${f} รายการ ซึ่งจะ "หายถาวร" ถ้าล้าง\nต้องการล้างทั้งหมดใช่ไหม`)) return;
-  if (!n && !f && !confirm("ล้างข้อมูลที่เก็บในเครื่อง? (ต้องออนไลน์เพื่อโหลดใหม่)")) return;
+  const n = ls.get("out", []).length;
+  if (!confirm(n ? `มี ${n} บิลที่ยังไม่ได้ส่งขึ้นเซิร์ฟเวอร์ จะหายถ้าล้าง ต้องการล้างใช่ไหม` : "ล้างข้อมูลสินค้าที่เก็บในเครื่อง? (ต้องออนไลน์เพื่อโหลดใหม่)")) return;
   clearLocal(); location.reload();
 };
 $("#out").onclick = () => forceShowLogin(false);
 
-// ===== Feature module: Shifts =====
-let SH = null;
-const Shift = POSShiftFeature.create({
-  $, POSApi, toast, fmt, getME: () => ME, getShift: () => SH, setShift: value => { SH = value; }
-});
-function loadShift() { return Shift.load(); }
 // ===== ตัวแก้รายการสินค้า =====
 // Shared shop, party and tax state used by the application bootstrap.
 let PN = new Map(), SHOP = {}, VAT = 0, SUPS = [];
@@ -1317,18 +1204,18 @@ const canVoid = () => POSPermissions.canVoid(ME);
 // ===== Feature modules =====
 const Receiving = POSReceivingFeature.create({
   $, POSApi, toast, fmt, nf, esc, r2, uid,
-  getState: () => ({ S, SK, BC }),
+  getState: () => ({ S, SK, BC, PC, CATS }), picker: window.POSProductPicker, isUrl, th: rowThumb,
   getSuppliers: () => SUPS, getVAT: () => VAT, load
 });
 const Finance = POSFinanceFeature.create({
   $, POSApi, toast, fmt, esc, r2, uid, load,
-  hasOpenShift: () => !!SH, loadShift, receivingInit: () => { if (Receiving.isInitialized()) Receiving.init(); }
+  receivingInit: () => { if (Receiving.isInitialized()) Receiving.init(); }
 });
 const Reports = POSReportsFeature.create({ $, POSApi, toast, fmt, nf, esc, r2, dstr });
 const Bills = POSBillsFeature.create({
   $, POSApi, toast, fmt, nf, esc, r2, uid, dstr, receipt, load,
-  getState: () => ({ S, PN }), getVAT: () => VAT, getShift: () => SH,
-  loadShift, canVoid, getME: () => ME
+  getState: () => ({ S, PN }), getVAT: () => VAT,
+  canVoid, getME: () => ME
 });
 function rcvInit() { return Receiving.init(); }
 function finLoad() { return Finance.load(); }
@@ -1353,15 +1240,17 @@ System.init();
 Categories.init();
 const SettingsAudit = POSSettingsAudit.create({
   $,
-  getMeta: () => ({ appVersion: APP_VER, dbMajor: DB_MAJOR, dbVersion: DBV, shopName: SHOP.name || "ยังไม่ตั้งชื่อร้าน", vatRate: VAT }),
+  getMeta: () => ({ appVersion: APP_VER, dbMajor: DB_MAJOR, dbVersion: DBV, dbCompatible: window.POS_VERSION.isDatabaseCompatible(DBV), dbRequired: window.POS_VERSION.dbPatch, shopName: SHOP.name || "ยังไม่ตั้งชื่อร้าน", vatRate: VAT }),
   getConfig: () => ({ url: POSClientInstance.url, key: POSClientInstance.key })
 });
 SettingsAudit.init();
+Sound.init();
 const ShopSettings = POSShopSettings.create({
   $, POSApi, toast,
   getUser: () => ME, getShop: () => SHOP, getVatRate: () => VAT,
   onSaved: async () => {
-    applyContext(await ShopContext.load(), false);
+    const context = await ShopContext.load();
+    ME = context.user; DBV = context.dbVersion; VAT = context.vatRate; SHOP = { ...context.shop };
     info();
   }
 });
@@ -1381,7 +1270,7 @@ function show(t) {
 }
 document.querySelectorAll("nav .t").forEach(b => b.onclick = () => show(b.dataset.t));
 document.addEventListener("keydown", e => {
-  if (e.key === "Escape" && $("#dr").classList.contains("on")) { $("#dr").classList.remove("on"); return; }
+  if (e.key === "Escape" && $("#dr").classList.contains("on")) { if (curEdit && $("#e_g")) closeEdit(); else $("#dr").classList.remove("on"); return; }
   if (tab === "prod" && (e.key === "F2" || (e.key === "/" && !/^(INPUT|TEXTAREA|SELECT)$/.test((document.activeElement || {}).tagName || "")))) { e.preventDefault(); $("#pq").focus(); $("#pq").select(); return; }
   if (tab !== "sale") return;
   if (e.key === "F2") { e.preventDefault(); $("#q").focus(); }
@@ -1390,37 +1279,15 @@ document.addEventListener("keydown", e => {
   if (e.key === "Escape") clearCart(true);
 });
 
-// ===== บริบทร้าน/สิทธิ์ (โหลดซ้ำเมื่อกลับมาใช้งาน และเก็บสำเนาไว้เปิดแอปตอนออฟไลน์) =====
-const CTX_KEY = "ctx";
-const patchOlder = (have, need) => { const a = String(have).split(".").map(Number), b = String(need).split(".").map(Number); for (let i = 0; i < 3; i++) { if ((a[i] || 0) !== (b[i] || 0)) return (a[i] || 0) < (b[i] || 0); } return false; };
-function applyContext(context, fromCache) {
-  ME = context.user; DBV = context.dbVersion; VAT = context.vatRate; SHOP = { ...context.shop };
-  canMgr = POSPermissions.canManage(ME); canEdit = POSPermissions.canEditStock(ME);
-  const nav = $("#nav-rep"); if (nav) nav.style.display = canMgr ? "" : "none";
-  if (!fromCache) {
-    ls.set(CTX_KEY, { user: context.user, dbVersion: context.dbVersion, vatRate: context.vatRate, shop: context.shop, at: Date.now() });
-    if (context.vatInvalid) banner("ค่า VAT ในฐานข้อมูลไม่ถูกต้อง (ต้องเป็นเศษส่วน 0–1) ระบบใช้ 0% ชั่วคราว — ตั้งใหม่ที่ ตั้งค่า → ร้านค้า", "e");
-  }
-}
-async function reloadContext() {
-  try { applyContext(await ShopContext.load(), false); return true; } catch (_) { return false; }
-}
-
 // ===== เข้าสู่ระบบ =====
 async function start(user) {
   $("#lg").style.display = "none"; $("#app").style.display = "flex"; setView(ls.get("view", "group")); showFail();
-  let ctxFromCache = false, ctxFailed = false;
   try {
-    applyContext(await ShopContext.load(), false);
+    const context = await ShopContext.load();
+    ME = context.user; DBV = context.dbVersion; VAT = context.vatRate; SHOP = { ...context.shop };
   } catch (contextError) {
-    const cached = ls.get(CTX_KEY, null);
-    if (cached && cached.user) {   // เปิดแอปตอนออฟไลน์: ใช้สิทธิ์/VAT/ชื่อร้านที่บันทึกไว้ล่าสุด
-      applyContext(cached, true); ctxFromCache = true;
-      banner("ออฟไลน์: ใช้ข้อมูลร้าน/สิทธิ์ที่บันทึกไว้ล่าสุด ขายได้ตามปกติและบิลจะส่งเมื่อกลับมาออนไลน์", "");
-    } else {
-      ctxFailed = true; ME = null; DBV = null; VAT = 0; SHOP = {};
-      banner("โหลดข้อมูลร้าน/สิทธิ์ไม่สำเร็จ (ต้องออนไลน์ครั้งแรก): " + esc(contextError.message || contextError), "e");
-    }
+    ME = null; DBV = null; VAT = 0; SHOP = {};
+    banner("โหลดข้อมูลร้าน/สิทธิ์ไม่สำเร็จ: " + esc(contextError.message || contextError), "e");
   }
   canMgr = POSPermissions.canManage(ME);
   canEdit = POSPermissions.canEditStock(ME);
@@ -1435,12 +1302,14 @@ async function start(user) {
   if (c) { build(c); refresh(); }
   // Ask the browser to retain the offline catalog where persistent storage is supported.
   POSOfflineCatalog.requestPersistence().catch(() => false);
-  if (ctxFailed || ctxFromCache) { /* แสดงข้อความไว้แล้วด้านบน */ }
-  else if (!DBV || String(DBV).split(".")[0] !== DB_MAJOR) banner(`ฐานข้อมูลไม่ใช่เวอร์ชัน ${DB_MAJOR}.x (พบ: ${esc(DBV || "ไม่มี")}) — รัน db/FULL-INSTALL-1.6.3.sql ใน Supabase SQL Editor (รันซ้ำได้)`, "e");
-  else if (patchOlder(DBV, window.POS_VERSION.dbPatch)) banner(`ฐานข้อมูล ${esc(DBV)} เก่ากว่าที่แอปต้องการ (${esc(window.POS_VERSION.dbPatch)}) — รัน db/migrations/1.3.0.sql ก่อนใช้งาน`, "e");
-  else if (!ME) banner('บัญชีนี้ยังไม่มีสิทธิ์ใช้งาน <button id="claim">ตั้งฉันเป็นเจ้าของคนแรก</button> (ใช้ได้ตอนยังไม่มีผู้ใช้ในระบบเท่านั้น)');
+  if (!window.POS_VERSION.isDatabaseCompatible(DBV)) {
+    banner(`ฐานข้อมูลไม่รองรับแอปเวอร์ชันนี้ (ต้องการอย่างน้อย ${esc(window.POS_VERSION.dbPatch)} และ Major ${DB_MAJOR}; พบ: ${esc(DBV || "ไม่มี")}) — สำรองข้อมูลก่อน แล้วรัน db/PATCH-1.6.8-remove-shifts.sql (ต้องผ่าน PATCH-1.6.3 มาก่อน)`, "e");
+    // Prevent transactions against an older schema whose RPC contracts may differ.
+    $("#app").querySelectorAll("button, input, select, textarea").forEach(el => { el.disabled = true; });
+    return;
+  } else if (!ME) banner('บัญชีนี้ยังไม่มีสิทธิ์ใช้งาน <button id="claim">ตั้งฉันเป็นเจ้าของคนแรก</button> (ใช้ได้ตอนยังไม่มีผู้ใช้ในระบบเท่านั้น)');
   const cb = $("#claim"); if (cb) cb.onclick = async () => { const r = await POSApi.rpc("claim_first_owner", { p_name: user.email }); if (r.error) toast(r.error.message); else location.reload(); };
-  info(); ShopSettings.render(); loadShift();
+  info(); ShopSettings.render();
   const ok = await load();
   if (!ok && !c) banner("โหลดสินค้าไม่ได้: " + esc(load.err || "ตรวจอินเทอร์เน็ตและสิทธิ์ผู้ใช้"), "e");
   else if (!ok) banner("ออฟไลน์ ใช้ข้อมูลสินค้าที่บันทึกไว้ในเครื่อง");
@@ -1518,7 +1387,7 @@ if ("serviceWorker" in navigator && location.protocol.startsWith("http")) {
 
 POSAuth.onStateChange(event => {
   if (event === "SIGNED_OUT") {
-    ShopContext.reset(); ME = null; SHOP = {}; VAT = 0; DBV = null; SH = null; if (deviceHeartbeatTimer) { clearInterval(deviceHeartbeatTimer); deviceHeartbeatTimer = null; }
+    ShopContext.reset(); ME = null; SHOP = {}; VAT = 0; DBV = null; if (deviceHeartbeatTimer) { clearInterval(deviceHeartbeatTimer); deviceHeartbeatTimer = null; }
     $("#app").style.display = "none";
     $("#lg").style.display = "block";
     $("#lerr").textContent = "เซสชันสิ้นสุดแล้ว กรุณาเข้าสู่ระบบใหม่";

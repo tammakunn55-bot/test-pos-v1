@@ -20,10 +20,9 @@
       const shopValue = parseValue(settings.shop);
       const shop = shopValue && typeof shopValue === "object" && !Array.isArray(shopValue) ? { ...shopValue } : {};
       const rawVat = Number(settings.vat_rate ?? 0);
-      const vatInvalid = settings.vat_rate != null && !(Number.isFinite(rawVat) && rawVat >= 0 && rawVat <= 1);
-      const vatRate = vatInvalid ? 0 : rawVat;
+      const vatRate = Number.isFinite(rawVat) && rawVat >= 0 && rawVat <= 1 ? rawVat : 0;
       const dbVersion = settings.schema_version == null ? null : String(settings.schema_version);
-      state = Object.freeze({ user, shop: Object.freeze(shop), vatRate, vatInvalid, dbVersion });
+      state = Object.freeze({ user, shop: Object.freeze(shop), vatRate, dbVersion });
       return state;
     }
     function snapshot() { return state; }
