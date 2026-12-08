@@ -78,17 +78,8 @@ function partyForm(p) {
         p_active: active
       });
 
-      if (error && /Could not find the function|upsert_party/i.test(error.message)) {
-        const row = { code, name, phone, address, active };
-        if (cust) row.credit_limit = credit_limit;
-        const res = p
-          ? await POSApi.from("parties").update(row).eq("id", p.id).select("code").single()
-          : await POSApi.from("parties").insert({ ...row, kind }).select("code").single();
-        if (res.error) throw res.error;
-        data = res.data;
-      } else if (error) {
-        throw error;
-      }
+      if (error) throw error;
+      if (!data || !data.id) throw new Error("เซิร์ฟเวอร์ไม่ส่งผลการบันทึกคู่ค้ากลับมา");
 
       $("#dr").classList.remove("on");
       toast(`บันทึก${cust ? "ลูกค้า" : "ผู้จำหน่าย"}สำเร็จ${data?.code ? " (" + data.code + ")" : ""}`);

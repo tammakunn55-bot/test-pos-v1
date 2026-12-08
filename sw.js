@@ -1,11 +1,9 @@
 "use strict";
-const CACHE_NAME = "smart-pos-shell-v1.6.9-noaudit-buttons";
+const CACHE_NAME = "smart-pos-shell-v1.6.3-no-duplicate-cleaner";
 const SHELL = [
   "./",
   "./index.html",
   "./manifest.webmanifest",
-  "./assets/icons/icon-192.png",
-  "./assets/icons/icon-512.png",
   "./assets/styles/app.css",
   "./src/config/version.js",
   "./src/config/env.js",
@@ -25,7 +23,6 @@ const SHELL = [
   "./src/features/products/product-audit.js",
   "./src/features/products/product-bulk.js",
   "./src/features/products/product-bulk-ui.js",
-  "./src/features/products/product-picker.js",
   "./src/features/inventory/inventory-core.js",
   "./src/features/receiving/receiving.js",
   "./src/features/finance/finance.js",
@@ -33,7 +30,6 @@ const SHELL = [
   "./src/features/bills/bills.js",
   "./src/features/categories/categories.js",
   "./src/features/system/system.js",
-  "./src/features/system/sound.js",
   "./src/features/settings/settings-audit.js",
   "./src/features/settings/shop-settings.js",
   "./src/features/settings/backup.js",

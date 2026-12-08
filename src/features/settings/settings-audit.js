@@ -22,7 +22,7 @@
       add("Supabase URL", /^https:\/\/[a-z0-9-]+\.supabase\.co\/?$/i.test(config.url || ""), config.url ? "ใช้ HTTPS และรูปแบบ Project URL" : "ยังไม่พบ Project URL", "error");
       const isPublishable = /^sb_publishable_[A-Za-z0-9_-]+$/.test(config.key || "");
       add("คีย์สำหรับเว็บ", isPublishable || role === "anon", isPublishable ? "publishable key" : role ? `JWT role: ${role}` : "ตรวจชนิดคีย์ไม่ได้; ใช้ anon/publishable key เท่านั้น", "error");
-      add("Database version", meta.dbCompatible === true, meta.dbVersion ? `พบ ${meta.dbVersion}; ต้องการอย่างน้อย ${meta.dbRequired || "เวอร์ชันที่รองรับ"}` : "ไม่พบ schema_version ใน settings", "error");
+      add("Database version", !!meta.dbVersion && String(meta.dbVersion).split(".")[0] === String(meta.dbMajor || "1"), meta.dbVersion ? `พบ ${meta.dbVersion}` : "ไม่พบ schema_version ใน settings", "error");
       add("ชื่อร้าน", !!meta.shopName && meta.shopName !== "ยังไม่ตั้งชื่อร้าน", meta.shopName || "ยังไม่ตั้งชื่อร้าน");
       const vat = Number(meta.vatRate);
       add("VAT", Number.isFinite(vat) && vat >= 0 && vat <= 1, Number.isFinite(vat) ? `${Math.round(vat * 10000) / 100}%` : "ค่า VAT ไม่ถูกต้อง", "error");
