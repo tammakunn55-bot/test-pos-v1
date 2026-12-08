@@ -1,4 +1,4 @@
-/* Full business-data backup and guarded transactional restore for schema 1.1.0.
+/* Full business-data backup and guarded transactional restore for schema 1.2.5.
    User/account records, settings, audit history and Storage binaries are intentionally excluded. */
 (function (global) {
   "use strict";
@@ -7,11 +7,11 @@
   const SCHEMA_FINGERPRINT = "smart-pos-schema-1.1.0-16-table";
   const TABLES = [
     "products", "categories", "parties", "skus", "units", "product_categories",
-    "shifts", "purchase_orders", "po_lines", "docs", "doc_lines", "payments", "stock_moves"
+    "purchase_orders", "po_lines", "docs", "doc_lines", "payments", "stock_moves"
   ];
   const ORDER_FIELDS = {
     products: ["id"], categories: ["id"], parties: ["id"], skus: ["id"], units: ["id"],
-    product_categories: ["product_id", "category_id"], shifts: ["id"], purchase_orders: ["id"],
+    product_categories: ["product_id", "category_id"], purchase_orders: ["id"],
     po_lines: ["id"], docs: ["id"], doc_lines: ["id"], payments: ["id"], stock_moves: ["id"]
   };
   const MAX_FILE_BYTES = 10 * 1024 * 1024;
@@ -67,7 +67,7 @@
       createdAt: new Date().toISOString(),
       appVersion: global.POS_VERSION?.app || "unknown",
       sourceAuthUserId: authResult.data.user.id,
-      scope: "all-13-business-tables-visible-to-current-authenticated-user-under-RLS",
+      scope: "all-12-business-tables-visible-to-current-authenticated-user-under-RLS",
       coverage: "complete-business-tables-for-schema-1.1.0; excludes-app_users-settings-audit_logs-and-storage-binaries",
       tables: TABLES.slice(),
       rowCount: totalRows,
@@ -149,7 +149,7 @@
   function init({ api, getContext }) {
     const exportBtn = $("backup-export"), fileInput = $("backup-file"), validateBtn = $("backup-validate"), restoreBtn = $("backup-restore");
     exportBtn?.addEventListener("click", async () => {
-      exportBtn.disabled = true; say("กำลังสำรองข้อมูลธุรกิจทั้ง 13 ตาราง...");
+      exportBtn.disabled = true; say("กำลังสำรองข้อมูลธุรกิจทั้ง 12 ตาราง...");
       try {
         const payload = await exportBackup(api, getContext()); download(payload);
         const counts = TABLES.map(t => `${t}: ${payload.data[t].length}`).join(" | ");

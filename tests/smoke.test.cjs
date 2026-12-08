@@ -11,7 +11,7 @@ function loadScript(file, context = {}) {
 test('database compatibility rejects missing, malformed, old and wrong-major versions', () => {
   const ctx = loadScript('src/config/version.js', { window: {} });
   const version = ctx.window.POS_VERSION;
-  assert.equal(version.isDatabaseCompatible('1.2.4'), true);
+  assert.equal(version.isDatabaseCompatible('1.2.4'), false);   // 1.2.4 still has the shift tables/RPCs and the old backup table list
   assert.equal(version.isDatabaseCompatible('1.2.5'), true);
   assert.equal(version.isDatabaseCompatible('1.2.3'), false);
   assert.equal(version.isDatabaseCompatible('1.1.9'), false);
@@ -46,7 +46,7 @@ test('release metadata and service worker cache are aligned', () => {
   assert.equal(manifest.icons.length, 2);
   for (const icon of manifest.icons) assert.equal(fs.existsSync(icon.src.replace(/^\.\//, '')), true);
   const sw = fs.readFileSync('sw.js', 'utf8');
-  assert.match(sw, /smart-pos-shell-v1\.6\.9-noshift1/);
+  assert.match(sw, /smart-pos-shell-v1\.7\.0-noshift-db1/);
   assert.match(sw, /assets\/icons\/icon-192\.png/);
 });
 
@@ -149,4 +149,16 @@ test('shift (open/close) feature is removed from the client', () => {
   assert.equal(fs.existsSync('src/features/shifts/shifts.js'), false);
   const all = ['src/app.js', 'index.html', 'sw.js', 'src/features/bills/bills.js', 'src/features/finance/finance.js', 'assets/styles/app.css'].map(f => fs.readFileSync(f, 'utf8')).join('\n');
   assert.doesNotMatch(all, /shbar|loadShift|getShift|hasOpenShift|POSShiftFeature|shifts\.js/);
+});
+
+test('database scripts: shifts removed from the full install; patch rewrites functions BEFORE dropping anything', () => {
+  const full = fs.readFileSync('db/FULL-INSTALL-1.7.0.sql', 'utf8'), patch = fs.readFileSync('db/PATCH-1.7.0-remove-shifts.sql', 'utf8');
+  const beforeCleanup = full.slice(0, full.indexOf('-- ===== ลบระบบกะ'));
+  assert.doesNotMatch(beforeCleanup, /shift/i);
+  const at = text => patch.indexOf(text);
+  assert.ok(at('create or replace function post_doc(') > 0 && at('create or replace function post_doc(') < at('drop table if exists public.shifts'));
+  assert.ok(at('create or replace function settle_party(') < at('alter table public.docs'));
+  assert.ok(at('ฟังก์ชันเหล่านี้ยังอ้างอิงกะ') < at('drop table if exists public.shifts'));
+  assert.match(patch, /grant execute on function public\.restore_business_backup\(jsonb\) to authenticated/);
+  assert.doesNotMatch(fs.readFileSync('src/features/settings/backup.js', 'utf8'), /"shifts"/);
 });

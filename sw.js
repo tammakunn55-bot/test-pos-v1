@@ -1,5 +1,5 @@
 "use strict";
-const CACHE_NAME = "smart-pos-shell-v1.6.9-noshift1";
+const CACHE_NAME = "smart-pos-shell-v1.7.0-noshift-db1";
 const SHELL = [
   "./",
   "./index.html",
