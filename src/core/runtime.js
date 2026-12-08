@@ -29,7 +29,7 @@
       return file.replace(/\.[^.]+$/, "").trim().toLowerCase();
     };
     const th = item => isUrl(item.img)
-      ? `<img class="th" src="${esc(item.img)}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">`
+      ? `<img class="th" src="${esc(item.img)}"${isUrl(item.imgFallback) ? ` data-fallback="${esc(item.imgFallback)}"` : ""} alt="" loading="lazy" onerror="if(this.dataset.fallback){const f=this.dataset.fallback;this.dataset.fallback='';this.src=f;}else{this.style.visibility='hidden'}">`
       : `<span class="th ph">${esc(item.code)}</span>`;
     return Object.freeze({ $, r2, nf, fmt, esc, uid, ls: storage, clearLocal, isUrl, imgBase, th });
   }

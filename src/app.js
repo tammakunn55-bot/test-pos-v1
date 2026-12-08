@@ -119,7 +119,13 @@ function build(c) {
   S = c.s.map(r => {
     const g = G.get(r.product_id) || {}, us = (U.get(r.id) || []).sort((a, b) => (a.r !== 1) - (b.r !== 1) || b.r - a.r);
     const s = { id: r.id, g: r.product_id, seq: r.seq, code: r.code, v: r.variant || "", bc: r.barcode || "", unit: r.base_unit, cost: +r.cost,
-      stock: +r.stock, min: +r.min_stock, active: r.active !== false, name: g.name || "", gcode: g.code || "", img: g.image_url || "", imgKey: imgBase(g.image_url), units: us };
+      stock: +r.stock, min: +r.min_stock, active: r.active !== false, name: g.name || "", gcode: g.code || "",
+      // Current Storage layout is product-images/p/<products.id>.jpg. Older rows may
+      // still hold only the original filename in image_url, so resolve the canonical
+      // object first and keep the previous value as a fallback without mutating DB data.
+      img: g.image_url ? sb.storage.from("product-images").getPublicUrl(`p/${g.id}.jpg`).data.publicUrl : "",
+      imgFallback: g.image_url ? (isUrl(g.image_url) ? g.image_url : sb.storage.from("product-images").getPublicUrl(String(g.image_url).replace(/^\/+/, "")).data.publicUrl) : "",
+      imgKey: imgBase(g.image_url), units: us };
     Object.assign(s, POSProductSearch.haystack(s));   // s.t / s.tc / s.ix: search text, no-space text, ranking fields
     const nk = (s.name + "|" + s.v).trim().toLowerCase();
     if (s.active) nameCount.set(nk, (nameCount.get(nk) || 0) + 1);   // archived items must not make an active item look duplicated

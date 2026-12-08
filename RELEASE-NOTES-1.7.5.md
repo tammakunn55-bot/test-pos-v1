@@ -26,3 +26,10 @@
 - Automated smoke tests ผ่านทั้งหมด
 - ตรวจสอบการอ้างอิงไฟล์ JavaScript ใน index.html ครบทุกไฟล์
 - ยังต้องทดสอบ SQL patch บนฐานข้อมูลสำรอง/ทดสอบ และทดสอบ workflow จริงก่อนเปิดขายจริง
+
+
+## Image display correction (1.7.5 image-fix1)
+- Resolve product thumbnails from the current Storage convention `product-images/p/<products.id>.jpg`.
+- Keep the previous `image_url` value as a fallback for older public URLs or legacy object names.
+- No SQL migration, product-row update, object rename, or Storage deletion is required.
+- Service-worker cache name changed so deployed clients fetch the corrected runtime and app code.

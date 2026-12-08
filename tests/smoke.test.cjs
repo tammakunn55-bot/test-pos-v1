@@ -47,7 +47,7 @@ test('release metadata and service worker cache are aligned', () => {
   assert.equal(manifest.icons.length, 2);
   for (const icon of manifest.icons) assert.equal(fs.existsSync(icon.src.replace(/^\.\//, '')), true);
   const sw = fs.readFileSync('sw.js', 'utf8');
-  assert.match(sw, /smart-pos-shell-v1\.7\.5-production-db1/);
+  assert.match(sw, /smart-pos-shell-v1\.7\.5-image-fix1-db1/);
   assert.match(sw, /assets\/icons\/icon-192\.png/);
 });
 
@@ -386,4 +386,18 @@ test('app compatibility gate requires schema 1.2.6 and SQL paths set it after th
     assert.match(sql.slice(marker - 100, marker), /schema_version/);
     assert.ok(sql.indexOf('save_product_editor(') < marker);
   }
+});
+
+
+test('product thumbnail renderer supports canonical Storage URL with one legacy fallback', () => {
+  const ctx = loadScript('src/core/runtime.js', {
+    window: { crypto: { randomUUID: () => 'test-id' } },
+    document: {},
+    localStorage: { getItem() { return null; }, setItem() {}, removeItem() {} }
+  });
+  const runtime = ctx.window.POSRuntime.create({ document: {}, storage: { getItem() { return null; }, setItem() {}, removeItem() {} } });
+  const html = runtime.th({ code: 'G001', img: 'https://example.supabase.co/storage/v1/object/public/product-images/p/abc.jpg', imgFallback: 'https://example.supabase.co/storage/v1/object/public/product-images/old.jpg' });
+  assert.match(html, /src="https:\/\/example\.supabase\.co\/storage/);
+  assert.match(html, /data-fallback="https:\/\/example\.supabase\.co\/storage/);
+  assert.match(html, /this\.dataset\.fallback=''/);
 });
