@@ -11,6 +11,7 @@
     DUP_BARCODE: { label: "บาร์โค้ดซ้ำกัน", level: "error", hint: "บาร์โค้ดเดียวกันอยู่ในหลายสินค้า สแกนแล้วได้ตัวที่ไม่ถูกต้อง" },
     LOSS_PRICE: { label: "ราคาขายต่ำกว่าต้นทุน", level: "warn", hint: "ขายแล้วขาดทุน ตรวจต้นทุนหรือราคา" },
     BAD_BARCODE: { label: "บาร์โค้ดผิดรูปแบบ", level: "warn", hint: "เลข EAN-13/EAN-8 ไม่ผ่านการตรวจเลขตรวจสอบ หรือมีช่องว่าง/อักขระแปลก" },
+    DUP_NAME: { label: "ชื่อ + ยี่ห้อ/ขนาด ซ้ำ", level: "warn", hint: "อาจเป็นสินค้าซ้ำ ตรวจแล้วลบหรือรวมกลุ่ม" },
     NAME_HAS_VARIANT: { label: "ชื่อกลุ่มมีขนาด/ยี่ห้อต่อท้าย", level: "warn", hint: "ชื่อลงท้ายด้วยขนาด/ยี่ห้อที่อยู่ในช่องขนาดแล้ว ควรตัดออกจากชื่อกลุ่มและรวมเป็นกลุ่มเดียว (ปุ่มจัดกลุ่มตามชื่อ)" },
     NAME_SPACE: { label: "ช่องว่างเกิน/อักขระซ่อน", level: "warn", hint: "ช่องว่างหน้า-หลัง ซ้อนกัน หรืออักขระมองไม่เห็นในชื่อ/ยี่ห้อ แก้อัตโนมัติได้" },
     NO_COST: { label: "ไม่มีต้นทุน", level: "info", hint: "ต้นทุน 0 รายงานกำไรจะไม่ถูกต้อง" },
@@ -51,6 +52,7 @@
       if (codes.some(code => barcodeOwners.get(code).size > 1)) found.push("DUP_BARCODE");
       if (sku.cost > 0 && units.some(unit => unit.p > 0 && unit.p + 1e-9 < sku.cost * (unit.r || 1))) found.push("LOSS_PRICE");
       if (codes.some(code => eanValid(code) === false || /\s/.test(code))) found.push("BAD_BARCODE");
+      if (sku.isDup) found.push("DUP_NAME");
       if (root.POSProductRegroup && root.POSProductRegroup.stripVariant(sku.name, sku.v)) found.push("NAME_HAS_VARIANT");
       if (hasOddSpace(sku.name) || hasOddSpace(sku.v)) found.push("NAME_SPACE");
       if (!(sku.cost > 0)) found.push("NO_COST");

@@ -64,27 +64,38 @@
       if (bill.party_id) { const result = await POSApi.from("v_balances").select("balance").eq("party_id", bill.party_id).maybeSingle(); if (result.error) return toast(result.error.message); balance = result.data ? +result.data.balance : 0; }
       $("#dr").innerHTML = `<h2>คืนสินค้า ${esc(bill.doc_no)}</h2><div class="m sm">คืนที่ราคาตามบิล${factor < 1 ? " (ลดตามสัดส่วนส่วนลดของบิล)" : ""}</div>
         <table class="lt">${items.map((item, index) => `<tr><td>${esc(item.s.name)} <small>${esc(item.s.v)}</small><br><small class="m">ขาย ${nf(item.q)} ${esc(item.un)} · คืนได้ ${nf(item.max)}</small></td><td><input data-k="${index}" value="0" inputmode="decimal" ${item.max <= 0 ? "disabled" : ""} aria-label="จำนวนที่คืน"></td></tr>`).join("")}</table>
+        <div class="row"><button id="rt-all" type="button" ${items.some(item => item.max > 0) ? "" : "disabled"}>คืนทั้งหมดที่คืนได้</button></div>
+        ${items.some(item => item.max > 0) ? "" : '<p class="low">ใบขายนี้คืนครบแล้ว ไม่มีรายการที่คืนได้</p>'}
         <div class="kv"><b>มูลค่าที่คืน (รวมภาษี)</b><b id="rt-t">0.00</b></div><label>วิธีคืนเงิน</label><select id="rt-m"><option value="CASH">เงินสด</option><option value="TRANSFER">โอน</option></select>
         <label>คืนเงินให้ลูกค้า (บาท) — ส่วนที่เหลือหักจากหนี้ค้าง${bill.party_id ? ` (ค้างอยู่ ${fmt(balance)})` : ""}</label><input id="rt-r" type="number" min="0" step="any" inputmode="decimal"><div class="kv"><span>หักจากหนี้ค้าง</span><span id="rt-d">0.00</span></div>
         <div class="row"><button class="pri" id="rt-ok" disabled>บันทึกคืนสินค้า</button><button id="rt-cx">ปิด</button></div>`;
       $("#dr").classList.add("on"); $("#rt-cx").onclick = () => $("#dr").classList.remove("on");
       let total = 0, autoRefund = true; returnClientId = null;
-      const quantity = index => Math.min(items[index].max, Math.max(0, Number($("#dr input[data-k=" + index + "]").value) || 0));
+      const field = index => $(`#dr input[data-k="${index}"]`);   // the value MUST be quoted: [data-k=0] is an invalid selector and throws
+      const quantity = index => { const input = field(index); return input ? Math.min(items[index].max, Math.max(0, Number(input.value) || 0)) : 0; };
       const calculate = () => {
         returnClientId = null; total = r2(items.reduce((sum, item, index) => sum + quantity(index) * item.p * factor, 0) * (1 + getVAT()));
         $("#rt-t").textContent = fmt(total);
         if (autoRefund) $("#rt-r").value = total > 0 ? r2(total - (bill.party_id && due > 0 ? Math.min(total, due, balance) : 0)) : "";
         const refund = Math.min(total, Math.max(0, Number($("#rt-r").value) || 0)); $("#rt-d").textContent = fmt(total - refund); $("#rt-ok").disabled = total <= 0;
       };
-      $("#dr").querySelectorAll("input[data-k]").forEach(input => input.oninput = calculate);
+      $("#dr").querySelectorAll("input[data-k]").forEach(input => {
+        input.oninput = calculate;
+        input.onblur = () => { const index = Number(input.dataset.k), q = Number(input.value) || 0; if (q > items[index].max) { input.value = items[index].max; toast(`คืนได้สูงสุด ${nf(items[index].max)} ${items[index].un}`); calculate(); } };
+      });
+      $("#rt-all").onclick = () => { items.forEach((item, index) => { const input = field(index); if (input && item.max > 0) input.value = item.max; }); autoRefund = true; calculate(); };
       $("#rt-r").oninput = () => { autoRefund = false; calculate(); };
       $("#rt-ok").onclick = async () => {
-        const refund = Math.min(total, Math.max(0, Number($("#rt-r").value) || 0)); returnClientId = returnClientId || uid();
-        const lines = items.map((item, index) => ({ item, qty: quantity(index) })).filter(entry => entry.qty > 0).map(entry => ({ sku_id: entry.item.sku, unit_id: entry.item.uid, qty: entry.qty, price: r2(entry.item.p * factor) }));
-        const button = $("#rt-ok"); button.disabled = true;
-        const { data, error } = await POSApi.rpc("post_doc", { p_client_id: returnClientId, p_type: "RETURN", p_party: bill.party_id, p_pay_method: $("#rt-m").value, p_paid: refund >= total - .005 ? null : refund, p_ref_doc: bill.id, p_lines: lines });
-        if (error) { button.disabled = false; return toast(error.message); }
-        $("#dr").classList.remove("on"); toast(`บันทึกคืนสินค้า ${data.doc_no} ยอด ${fmt(data.total)} บาท`); await loadApp(); await load();
+        const button = $("#rt-ok"); if (button.disabled) return; button.disabled = true;
+        try {
+          const refund = Math.min(total, Math.max(0, Number($("#rt-r").value) || 0)); returnClientId = returnClientId || uid();
+          const lines = items.map((item, index) => ({ item, qty: quantity(index) })).filter(entry => entry.qty > 0).map(entry => ({ sku_id: entry.item.sku, unit_id: entry.item.uid, qty: entry.qty, price: r2(entry.item.p * factor) }));
+          if (!lines.length) { button.disabled = false; return toast("ระบุจำนวนที่จะคืนอย่างน้อย 1 รายการ"); }
+          if (total - refund > .005 && !bill.party_id) { button.disabled = false; return toast("บิลนี้ไม่มีลูกค้า ต้องคืนเงินเต็มจำนวน (หักหนี้ค้างไม่ได้)"); }
+          const { data, error } = await POSApi.rpc("post_doc", { p_client_id: returnClientId, p_type: "RETURN", p_party: bill.party_id, p_pay_method: $("#rt-m").value, p_paid: refund >= total - .005 ? null : refund, p_ref_doc: bill.id, p_lines: lines });
+          if (error) { button.disabled = false; return toast(error.message); }
+          $("#dr").classList.remove("on"); toast(`บันทึกคืนสินค้า ${data.doc_no} ยอด ${fmt(data.total)} บาท`); await loadApp(); await load();
+        } catch (error) { button.disabled = false; toast("คืนสินค้าไม่สำเร็จ: " + (error.message || error)); }
       };
     }
     return Object.freeze({ init, load, open });

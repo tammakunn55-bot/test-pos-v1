@@ -1,7 +1,7 @@
 (function (global) {
   "use strict";
   function create(deps) {
-    const { $, POSApi, toast, fmt, nf, esc, r2, uid, getState, getSuppliers, getVAT, load } = deps;
+    const { $, POSApi, toast, fmt, nf, esc, r2, uid, getState, getSuppliers, getVAT, load, picker, isUrl, th } = deps;
 function LE(p, onchg) {
   const o = {
     rows: [], sum() { return r2(this.rows.reduce((a, r) => a + r.q * r.c, 0)); },
@@ -14,18 +14,19 @@ function LE(p, onchg) {
         <td><select data-a="u" data-i="${i}" ${r.plid ? "disabled" : ""} aria-label="หน่วย">${r.s.units.map((u, j) => `<option value="${j}" ${u === r.u ? "selected" : ""}>${esc(u.n)}</option>`).join("")}</select></td>
         <td><input data-a="q" data-i="${i}" value="${r.q}" inputmode="decimal" aria-label="จำนวน"></td><td><input data-a="c" data-i="${i}" value="${r.c}" inputmode="decimal" aria-label="ต้นทุนต่อหน่วย"></td>
         <td class="r">${fmt(r.q * r.c)}</td><td><button class="x" data-a="d" data-i="${i}" aria-label="ลบ">×</button></td></tr>`).join("") : '<tr><td class="empty">ยังไม่มีรายการ ค้นหาสินค้าด้านบน</td></tr>';
+      if (o.picker) o.picker.repaint();   // refresh the "✓ already in this document" badges
       if (onchg) onchg();
     }
   };
-  const q = $(`#${p}-q`), res = $(`#${p}-res`), t = $(`#${p}-tbl`); let h = [];
-  const pick = (s, u) => { o.add(s, u); q.value = ""; res.innerHTML = ""; h = []; q.focus(); };
-  q.addEventListener("input", () => {
-    const w = q.value.trim().toLowerCase().replace(/["']/g, "").split(/\s+/).filter(Boolean);
-    h = w.length ? getState().SK.filter(s => w.every(k => s.t.includes(k))).slice(0, 8) : [];
-    res.innerHTML = h.map((s, i) => `<li data-i="${i}"><b>${esc(s.name)}</b> <small>${esc(s.v)} · ${esc(s.code)} · คงเหลือ ${nf(s.stock)}</small></li>`).join("");
+  const t = $(`#${p}-tbl`);
+  // Product selection is the shared POSProductPicker table (same rules as the product page); this screen only decides what a pick does.
+  o.picker = picker.create({
+    $, esc, nf, fmt, id: p, mount: `#${p}-pick`, value: "cost", thumb: th ? (s => isUrl(s.img) ? th(s) : '<span class="th ph" aria-hidden="true">📦</span>') : null,
+    placeholder: p === "po" ? "ค้นหาสินค้าที่จะสั่ง (ชื่อ รหัส บาร์โค้ด)" : "ค้นหาสินค้าที่รับ (ชื่อ รหัส บาร์โค้ด)",
+    getData: () => { const st = getState(); return { skus: st.SK, categories: st.CATS, productCategories: st.PC, barcodes: st.BC }; },
+    getAdded: s => o.rows.reduce((n, r) => n + (r.s === s ? r.q : 0), 0),
+    onPick: (s, u) => o.add(s, u)
   });
-  q.addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); const b = getState().BC.get(q.value.trim()); if (b) pick(b.s, b.u); else if (h[0]) pick(h[0]); } });
-  res.addEventListener("click", e => { const li = e.target.closest("li[data-i]"); if (li) pick(h[+li.dataset.i]); });
   t.addEventListener("change", e => {
     const r = o.rows[+e.target.dataset.i], a = e.target.dataset.a; if (!r) return;
     if (a === "u") { r.u = r.s.units[+e.target.value]; r.c = r2(r.s.cost * r.u.r); }
@@ -48,7 +49,7 @@ function rcvInit() {
     });
     $("#po-list").addEventListener("click", e => { const b = e.target.closest("button[data-a]"); if (!b) return; const po = POS[+b.dataset.i]; if (b.dataset.a === "rcv") poRecv(po); else poCancel(po); });
     RV.render(); PO_.render();
-  }
+  } else { RV.picker.refresh(); PO_.picker.refresh(); }   // catalog may have been reloaded since the last visit
   const a = $("#rv-sup").value, b = $("#po-sup").value; $("#rv-sup").innerHTML = $("#po-sup").innerHTML = supOpts(); $("#rv-sup").value = a; $("#po-sup").value = b;
   poLoad();
 }
@@ -75,7 +76,7 @@ async function poLoad() {
     <div><button data-a="rcv" data-i="${i}">รับสินค้า</button>${p.status === "OPEN" ? ` <button data-a="cx" data-i="${i}">ยกเลิก</button>` : ""}</div></li>`;
   }).join("") : '<li class="m">ไม่มีใบสั่งซื้อค้างรับ</li>';
 }
-function poRecv(po) { $("#rv-sup").value = po.supplier_id; rvPoOpts(); $("#rv-po").value = po.id; rvFromPo(); $("#rv-q").focus(); }
+function poRecv(po) { $("#rv-sup").value = po.supplier_id; rvPoOpts(); $("#rv-po").value = po.id; rvFromPo(); RV.picker.focus(); }
 async function poCancel(po) {
   if (!confirm(`ยกเลิกใบสั่งซื้อ ${po.po_no}?`)) return; const { error } = await POSApi.rpc("cancel_po", { p_po: po.id });
   if (error) return toast(error.message); toast("ยกเลิกแล้ว"); poLoad();

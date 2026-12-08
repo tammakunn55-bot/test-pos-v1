@@ -1,17 +1,17 @@
-/* Full business-data backup and guarded transactional restore for schema 1.2.3.
+/* Full business-data backup and guarded transactional restore for schema 1.1.0.
    User/account records, settings, audit history and Storage binaries are intentionally excluded. */
 (function (global) {
   "use strict";
   const FORMAT = "SMART_POS_BACKUP";
   const FORMAT_VERSION = 2;
-  const SCHEMA_FINGERPRINT = "smart-pos-schema-1.2.3-12-table";
+  const SCHEMA_FINGERPRINT = "smart-pos-schema-1.1.0-16-table";
   const TABLES = [
     "products", "categories", "parties", "skus", "units", "product_categories",
-    "purchase_orders", "po_lines", "docs", "doc_lines", "payments", "stock_moves"
+    "shifts", "purchase_orders", "po_lines", "docs", "doc_lines", "payments", "stock_moves"
   ];
   const ORDER_FIELDS = {
     products: ["id"], categories: ["id"], parties: ["id"], skus: ["id"], units: ["id"],
-    product_categories: ["product_id", "category_id"], purchase_orders: ["id"],
+    product_categories: ["product_id", "category_id"], shifts: ["id"], purchase_orders: ["id"],
     po_lines: ["id"], docs: ["id"], doc_lines: ["id"], payments: ["id"], stock_moves: ["id"]
   };
   const MAX_FILE_BYTES = 10 * 1024 * 1024;
@@ -67,8 +67,8 @@
       createdAt: new Date().toISOString(),
       appVersion: global.POS_VERSION?.app || "unknown",
       sourceAuthUserId: authResult.data.user.id,
-      scope: "all-12-business-tables-visible-to-current-authenticated-user-under-RLS",
-      coverage: "complete-business-tables-for-schema-1.2.3-no-shifts; excludes-app_users-settings-audit_logs-and-storage-binaries",
+      scope: "all-13-business-tables-visible-to-current-authenticated-user-under-RLS",
+      coverage: "complete-business-tables-for-schema-1.1.0; excludes-app_users-settings-audit_logs-and-storage-binaries",
       tables: TABLES.slice(),
       rowCount: totalRows,
       data
@@ -91,7 +91,7 @@
     }
     if (value.format !== FORMAT) errors.push("ไม่ใช่ไฟล์สำรอง SMART-POS");
     if (value.formatVersion !== FORMAT_VERSION) errors.push("เวอร์ชันรูปแบบไฟล์ไม่รองรับ; ไฟล์ V1.3.4/V1.3.5 ไม่ใช่ Full Backup");
-    if (value.schemaFingerprint !== SCHEMA_FINGERPRINT) errors.push("Schema Fingerprint ไม่ตรงกับฐานข้อมูล SMART-POS 1.2.3");
+    if (value.schemaFingerprint !== SCHEMA_FINGERPRINT) errors.push("Schema Fingerprint ไม่ตรงกับฐานข้อมูล SMART-POS 1.1.0");
     if (!Array.isArray(value.tables) || JSON.stringify(value.tables) !== JSON.stringify(TABLES)) errors.push("รายการตารางในไฟล์ไม่ตรงกับรายการที่ระบบรองรับ");
     if (context.dbVersion && value.schemaVersion !== context.dbVersion) errors.push("Schema Version ของไฟล์ไม่ตรงกับฐานข้อมูลปัจจุบัน");
     if (!value.sourceAuthUserId || !/^[0-9a-f-]{36}$/i.test(value.sourceAuthUserId)) errors.push("ไม่มีรหัสบัญชีผู้ใช้ต้นทางที่ถูกต้อง");

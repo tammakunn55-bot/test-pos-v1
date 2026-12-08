@@ -47,6 +47,9 @@
         const item = failed[index];
         if (!item || !item.doc || !item.doc.cid) return false;
         const pending = read("out");
+        // Two localStorage keys cannot be committed atomically. Persist the pending
+        // copy first; if removing the failed copy then fails, both copies may remain,
+        // but the shared CID keeps the server-side post idempotent and retry is safe.
         if (!pending.some(doc => doc && doc.cid === item.doc.cid)) {
           pending.push(item.doc);
           write("out", pending);

@@ -1,14 +1,14 @@
 -- ============================================================================
 -- SMART-POS · ติดตั้ง/อัปเดตฐานข้อมูลเต็ม (รวมทุกไฟล์ตามลำดับ) สำหรับแอป 1.6.3
 -- รันซ้ำได้อย่างปลอดภัย: ใช้ได้ทั้งโปรเจกต์ว่างและโปรเจกต์ที่มีข้อมูลอยู่แล้ว
---   - ไม่ลบข้อมูลขาย/สต็อก/ชำระเงิน; ลบเฉพาะระบบกะเก่าที่เลิกใช้และข้อมูลกะ
+--   - ไม่ลบตาราง/ข้อมูล: ตาราง ดัชนี sequence เป็น "if not exists"
 --   - ฟังก์ชัน/วิว "or replace", trigger/policy ลบแล้วสร้างใหม่ให้ตรงกับไฟล์นี้
 --   - ค่าตั้งต้น (ชื่อร้าน VAT ฯลฯ) ใช้ "on conflict do nothing" ไม่ทับค่าที่ตั้งไว้
 --   - ทั้งไฟล์อยู่ในทรานแซกชันเดียว: ถ้ามี error จะไม่มีอะไรถูกเปลี่ยนเลย
 -- ลำดับ: schema-1.1.0 → patch 1.1.1 → rls 1.1.2 → device-presence 1.1.3
---        → catalog-snapshot 1.1.4 → clear-products 1.1.5 → restore-business-backup → product-delete-archive 1.1.6 → product-catalog-maintenance 1.1.7 → sequence-permissions 1.1.8 → recode-confirm-fix 1.1.9 → product-order-pin-images 1.2.0 → regroup-by-name 1.2.1 → health-fix-recode 1.2.2 → ผูกบัญชีเจ้าของ (OWNER)
+--        → catalog-snapshot 1.1.4 → clear-products 1.1.5 → restore-business-backup → product-delete-archive 1.1.6 → product-catalog-maintenance 1.1.7 → sequence-permissions 1.1.8 → recode-confirm-fix 1.1.9 → product-order-pin-images 1.2.0 → regroup-by-name 1.2.1 → health-fix-recode 1.2.2 → upsert-party 1.2.3 → ผูกบัญชีเจ้าของ (OWNER)
 -- วิธีใช้: SQL Editor → วางทั้งไฟล์ → Run (แก้อีเมลในหัวข้อ "ผูกบัญชีเจ้าของ" ท้ายไฟล์ก่อน)
--- หมายเหตุ: ไฟล์นี้สร้างจาก tools/build-full-install.py ให้แก้ไฟล์ต้นทางใน db/schema และ db/migrations แล้ว build ใหม่
+-- หมายเหตุ: ไฟล์นี้สร้างจาก tools/build-full-install.py ห้ามแก้ส่วนที่มาจากไฟล์ต้นทางด้วยมือ
 -- ============================================================================
 
 begin;
@@ -96,6 +96,17 @@ create table if not exists parties (
   active       boolean not null default true
 );
 
+create table if not exists shifts (
+  id            uuid primary key default gen_random_uuid(),
+  user_id       uuid not null references app_users(id),
+  opened_at     timestamptz not null default now(),
+  closed_at     timestamptz,
+  open_cash     numeric not null default 0 check (open_cash >= 0),
+  counted_cash  numeric,
+  expected_cash numeric,
+  note          text
+);
+create unique index if not exists shifts_one_open_per_user on shifts (user_id) where closed_at is null;
 
 create table if not exists purchase_orders (
   id            uuid primary key default gen_random_uuid(),
@@ -126,6 +137,7 @@ create table if not exists docs (
   doc_no     text unique,                  -- สร้างอัตโนมัติ [TYPE]-YYMMDD-00001 หากไม่ระบุ
   party_id   uuid references parties(id),
   user_id    uuid references app_users(id),
+  shift_id   uuid references shifts(id),
   po_id      uuid references purchase_orders(id),
   ref_doc    uuid references docs(id),
   voided     boolean not null default false,
@@ -141,6 +153,7 @@ create table if not exists docs (
 );
 create index if not exists docs_created_idx on docs (created_at desc);
 create index if not exists docs_party_idx on docs (party_id);
+create index if not exists docs_shift_idx on docs (shift_id);
 create index if not exists docs_ref_idx on docs (ref_doc);
 
 create table if not exists doc_lines (
@@ -166,12 +179,14 @@ create table if not exists payments (
   direction  text not null check (direction in ('IN','OUT')),
   method     text not null check (method in ('CASH','TRANSFER','CREDIT_NOTE')),
   amount     numeric not null check (amount > 0),
+  shift_id   uuid references shifts(id),
   user_id    uuid references app_users(id),
   note       text,
   created_at timestamptz not null default now()
 );
 create index if not exists payments_batch_idx on payments (batch_id);
 create index if not exists payments_doc_idx on payments (doc_id);
+create index if not exists payments_shift_idx on payments (shift_id);
 
 create table if not exists stock_moves (
   id         bigint generated always as identity primary key,
@@ -268,6 +283,8 @@ begin
   if p_key = 'vat_rate' then
     if jsonb_typeof(p_value) <> 'number' or (p_value #>> '{}')::numeric < 0 or (p_value #>> '{}')::numeric > 1 then
       raise exception 'vat_rate ต้องเป็นตัวเลข 0-1 (เช่น 0.07)'; end if;
+  elsif p_key = 'require_shift' then
+    if jsonb_typeof(p_value) <> 'boolean' then raise exception 'require_shift ต้องเป็น true/false'; end if;
   elsif p_key = 'shop' then
     if jsonb_typeof(p_value) <> 'object' then raise exception 'shop ต้องเป็นออบเจ็กต์ {name,address,phone,tax_id}'; end if;
   else
@@ -525,34 +542,31 @@ begin
 end $$;
 
 create or replace function create_po(p_client_id text, p_supplier uuid, p_lines jsonb, p_note text default null, p_expected date default null)
-returns jsonb language plpgsql security definer set search_path = public, pg_temp as $$
-declare u app_users; po purchase_orders; pk parties; l jsonb; sk skus; un units; v_qty numeric; v_cost numeric;
+returns jsonb language plpgsql security definer set search_path = public as $$
+declare u app_users; po purchase_orders; pk parties; l jsonb; sk skus; un units; v_qty numeric;
 begin
-  select * into u from public._me();
-  if u.id is null or not public.can_do('STOCK_ADJ') then raise exception 'ไม่มีสิทธิ์สั่งซื้อ'; end if;
-  if nullif(trim(p_client_id), '') is null then raise exception 'รหัสคำขอไม่ถูกต้อง'; end if;
-  perform pg_advisory_xact_lock(hashtextextended('create_po:' || p_client_id, 0));
-  select * into po from public.purchase_orders where client_id = p_client_id;
+  select * into po from purchase_orders where client_id = p_client_id;
   if found then return jsonb_build_object('id', po.id, 'po_no', po.po_no, 'dup', true); end if;
-  select * into pk from public.parties where id = p_supplier for key share;
-  if pk.id is null or pk.kind <> 'SUPPLIER' or not pk.active then raise exception 'ต้องเลือกผู้จำหน่ายที่ใช้งานอยู่'; end if;
-  if p_lines is null or jsonb_typeof(p_lines) <> 'array' or jsonb_array_length(p_lines) = 0 then raise exception 'ไม่มีรายการสินค้า'; end if;
-  insert into public.purchase_orders(client_id, supplier_id, note, expected_date, created_by)
+  select * into u from _me();
+  if u.id is null or not can_do('STOCK_ADJ') then raise exception 'ไม่มีสิทธิ์สั่งซื้อ'; end if;
+  select * into pk from parties where id = p_supplier;
+  if pk.id is null or pk.kind <> 'SUPPLIER' then raise exception 'ต้องเลือกผู้จำหน่าย'; end if;
+  if p_lines is null or jsonb_typeof(p_lines) is distinct from 'array' then raise exception 'รูปแบบรายการสินค้าไม่ถูกต้อง'; end if;
+  if jsonb_array_length(p_lines) = 0 then raise exception 'ไม่มีรายการสินค้า'; end if;
+  insert into purchase_orders(client_id, supplier_id, note, expected_date, created_by)
     values (p_client_id, p_supplier, p_note, p_expected, u.id)
     returning * into po;
-  for l in select value from jsonb_array_elements(p_lines) loop
-    v_qty := nullif(l->>'qty','')::numeric;
+  for l in select * from jsonb_array_elements(p_lines) loop
+    v_qty := (l->>'qty')::numeric;
     if v_qty is null or v_qty <= 0 then raise exception 'จำนวนต้องมากกว่า 0'; end if;
-    select * into sk from public.skus where id = (l->>'sku_id')::uuid and active for key share;
-    if sk.id is null then raise exception 'ไม่พบสินค้าหรือสินค้าถูกปิดใช้งาน'; end if;
-    select * into un from public.units where id = nullif(l->>'unit_id', '')::uuid and sku_id = sk.id;
+    select * into sk from skus where id = (l->>'sku_id')::uuid;
+    if sk.id is null then raise exception 'ไม่พบสินค้า'; end if;
+    select * into un from units where id = nullif(l->>'unit_id', '')::uuid and sku_id = sk.id;
     if un.id is null then raise exception 'หน่วยไม่ถูกต้อง: %', sk.code; end if;
-    v_cost := coalesce(nullif(l->>'cost','')::numeric, sk.cost * un.ratio);
-    if v_cost < 0 then raise exception 'ต้นทุนต้องไม่ติดลบ'; end if;
-    insert into public.po_lines(po_id, sku_id, unit_id, qty, cost)
-      values (po.id, sk.id, un.id, v_qty, v_cost);
+    insert into po_lines(po_id, sku_id, unit_id, qty, cost)
+      values (po.id, sk.id, un.id, v_qty, coalesce((l->>'cost')::numeric, sk.cost * un.ratio));
   end loop;
-  insert into public.audit_logs(user_id, action, detail) values (u.id, 'CREATE_PO', jsonb_build_object('po', po.po_no));
+  insert into audit_logs(user_id, action, detail) values (u.id, 'CREATE_PO', jsonb_build_object('po', po.po_no));
   return jsonb_build_object('id', po.id, 'po_no', po.po_no, 'dup', false);
 end $$;
 
@@ -575,70 +589,63 @@ create or replace function post_doc(
 ) returns jsonb language plpgsql security definer set search_path = public as $$
 declare
   u app_users; d docs; ref docs; l jsonb; un units; sk skus; pk parties; po purchase_orders; r record;
-  v_pl uuid; v_qty numeric; v_bq numeric; v_pr numeric; v_sgn int;
-  v_po_line po_lines; v_received_base numeric; v_ordered_base numeric;
+  v_shift uuid; v_pl uuid; v_qty numeric; v_bq numeric; v_pr numeric; v_sgn int;
   v_sub numeric := 0; v_disc numeric := greatest(coalesce(p_discount, 0), 0); v_tax numeric; v_tot numeric;
   v_paid numeric; v_cash numeric := 0; v_credit numeric; v_ar numeric; v_rem numeric; v_x numeric;
   v_vat numeric := coalesce((select (value #>> '{}')::numeric from settings where key = 'vat_rate'), 0);
+  v_req boolean := coalesce((select (value #>> '{}')::boolean from settings where key = 'require_shift'), false);
 begin
-  select * into u from public._me();
+  select * into u from _me();
   if u.id is null or u.role = 'VIEWER' then raise exception 'ไม่มีสิทธิ์ทำรายการ'; end if;
-  if nullif(trim(p_client_id), '') is null then raise exception 'รหัสคำขอไม่ถูกต้อง'; end if;
-  perform pg_advisory_xact_lock(hashtextextended('post_doc:' || p_client_id, 0));
-  select * into d from public.docs where client_id = p_client_id;
-  if found then
-    return jsonb_build_object('id', d.id, 'doc_no', d.doc_no, 'total', d.total, 'dup', true);
-  end if;
-  if p_discount is not null and p_discount < 0 then raise exception 'ส่วนลดต้องไม่ติดลบ'; end if;
-  if p_paid is not null and p_paid < 0 then raise exception 'ยอดชำระต้องไม่ติดลบ'; end if;
-  if p_type not in ('SALE','RECEIVE','RETURN','VOID') then raise exception 'ชนิดเอกสารไม่ถูกต้อง: %', p_type; end if;
-  if p_type = 'RETURN' and p_ref_doc is null then raise exception 'การคืนสินค้าต้องอ้างอิงใบขายต้นฉบับ'; end if;
-  if p_pay_method not in ('CASH','TRANSFER','CREDIT') then raise exception 'วิธีชำระไม่ถูกต้อง'; end if;
+  if p_client_id is null or length(btrim(p_client_id)) = 0 then raise exception 'ไม่พบรหัสอ้างอิงบิล'; end if;
+
+  if p_type is null or p_type not in ('SALE','RECEIVE','RETURN','VOID') then raise exception 'ชนิดเอกสารไม่ถูกต้อง: %', p_type; end if;
+  if p_pay_method is null or p_pay_method not in ('CASH','TRANSFER','CREDIT') then raise exception 'วิธีชำระไม่ถูกต้อง'; end if;
   if p_type = 'SALE' and v_disc > 0 and not can_do('DISCOUNT') then raise exception 'ไม่มีสิทธิ์ให้ส่วนลด'; end if;
   if p_type = 'RECEIVE' and not can_do('STOCK_ADJ') then raise exception 'ไม่มีสิทธิ์รับสินค้า'; end if;
   if p_type in ('RETURN','VOID') and not can_do('DELETE') then raise exception 'ไม่มีสิทธิ์คืนสินค้า/กลับรายการ'; end if;
 
+  -- Authorize the requested operation before returning an idempotent result.
+  select * into d from docs where client_id = p_client_id;
+  if found then
+    return jsonb_build_object('id', d.id, 'doc_no', d.doc_no, 'total', d.total, 'dup', true);
+  end if;
+
+  select id into v_shift from shifts where user_id = u.id and closed_at is null;
+  if v_req and v_shift is null then raise exception 'ต้องเปิดกะก่อนทำรายการ'; end if;
 
   if p_type = 'VOID' then
-    select * into ref from docs where id = p_ref_doc for update;
+    -- Read first to identify the counterparty; the row is locked after the party row below.
+    select * into ref from docs where id = p_ref_doc;
     if ref.id is null or ref.doc_type not in ('SALE','RECEIVE','RETURN') then raise exception 'ไม่พบเอกสารที่จะกลับรายการ'; end if;
-    if ref.voided then raise exception 'เอกสารนี้ถูกกลับรายการแล้ว'; end if;
-    if exists (select 1 from public.docs child where child.ref_doc = ref.id and child.doc_type = 'RETURN' and not child.voided) then
-      raise exception 'เอกสารนี้มีการคืนสินค้าบางส่วนแล้ว ต้องจัดการเอกสารคืนก่อนกลับรายการทั้งใบ'; end if;
-    if exists (select 1 from public.payments where doc_id = ref.id and method <> 'CREDIT_NOTE')
-       or exists (select 1 from public.payments where batch_id = 'RET:' || ref.id) then
-      raise exception 'เอกสารนี้มีการชำระหนี้/หักหนี้แล้ว กลับรายการไม่ได้'; end if;
     p_party := ref.party_id;
-    p_lines := (select coalesce(jsonb_agg(jsonb_build_object('sku_id', sku_id, 'unit_id', unit_id, 'qty', qty,
-                  'price', unit_price, 'po_line_id', po_line_id)), '[]'::jsonb) from doc_lines where doc_id = ref.id);
-  elsif p_type = 'RETURN' and p_ref_doc is not null then
-    v_disc := 0;
-    select * into ref from public.docs where id = p_ref_doc for update;
+  elsif p_type = 'RETURN' then
+    if p_ref_doc is null then raise exception 'การคืนสินค้าต้องอ้างอิงใบขายต้นทาง'; end if;
+    -- Serialize returns against the same sale so concurrent returns cannot exceed sold qty.
+    select * into ref from docs where id = p_ref_doc;
     if ref.id is null or ref.doc_type <> 'SALE' or ref.voided then raise exception 'ใบขายที่อ้างถึงไม่ถูกต้อง'; end if;
-    if p_party is not null and p_party is distinct from ref.party_id then raise exception 'ลูกค้าไม่ตรงกับใบขายต้นฉบับ'; end if;
-    p_party := ref.party_id;
-    v_vat := case when ref.subtotal > ref.discount
-                  then ref.tax / (ref.subtotal - ref.discount) else 0 end;
+    if p_party is null then p_party := ref.party_id; end if;
+    if p_party is distinct from ref.party_id then raise exception 'ลูกค้าไม่ตรงกับใบขายต้นทาง'; end if;
+  end if;
+
+  if p_type = 'RECEIVE' and p_po is not null then
+    select * into po from purchase_orders where id = p_po;
+    if po.id is null or po.status = 'CANCELLED' then raise exception 'ใบสั่งซื้อไม่ถูกต้องหรือถูกยกเลิก'; end if;
+    if p_party is null then p_party := po.supplier_id; end if;
   end if;
 
   if p_party is not null then
-    select * into pk from public.parties where id = p_party for update;
+    -- Lock the counterparty before touching its documents; settlement uses the same order.
+    select * into pk from parties where id = p_party for update;
     if pk.id is null then raise exception 'ไม่พบคู่ค้า'; end if;
     if (p_type in ('SALE','RETURN') and pk.kind <> 'CUSTOMER') or (p_type = 'RECEIVE' and pk.kind <> 'SUPPLIER') then
       raise exception 'ชนิดคู่ค้าไม่ตรงกับเอกสาร'; end if;
   end if;
 
-  if p_type = 'RECEIVE' and p_po is not null then
-    select * into po from public.purchase_orders where id = p_po for update;
-    if po.id is null or po.status in ('CANCELLED','RECEIVED') then raise exception 'ใบสั่งซื้อไม่ถูกต้อง ปิดรับแล้ว หรือถูกยกเลิก'; end if;
-    if p_party is not null and p_party is distinct from po.supplier_id then raise exception 'ผู้จำหน่ายไม่ตรงกับใบสั่งซื้อ'; end if;
-    p_party := po.supplier_id;
-  end if;
+  if jsonb_typeof(p_lines) <> 'array' or jsonb_array_length(p_lines) = 0 then raise exception 'ไม่มีรายการสินค้า'; end if;
 
-  if p_lines is null or jsonb_typeof(p_lines) <> 'array' or jsonb_array_length(p_lines) = 0 then raise exception 'ไม่มีรายการสินค้า'; end if;
-
-  insert into docs(client_id, doc_type, party_id, user_id, po_id, ref_doc, pay_method, note)
-  values (p_client_id, p_type, p_party, u.id, case when p_type = 'RECEIVE' then p_po end, p_ref_doc, p_pay_method, p_note)
+  insert into docs(client_id, doc_type, party_id, user_id, shift_id, po_id, ref_doc, pay_method, note)
+  values (p_client_id, p_type, p_party, u.id, v_shift, case when p_type = 'RECEIVE' then p_po end, p_ref_doc, p_pay_method, p_note)
   returning * into d;
 
   for l in select * from jsonb_array_elements(p_lines) loop
@@ -654,47 +661,24 @@ begin
     if p_type = 'RECEIVE' and (l->>'price') is null then raise exception 'ต้องระบุต้นทุนที่รับ: %', sk.code; end if;
 
     v_pl := nullif(l->>'po_line_id', '')::uuid;
-    if p_type = 'RECEIVE' and p_po is not null and v_pl is null then
-      raise exception 'ต้องเลือกรายการใบสั่งซื้อสำหรับสินค้าที่รับ: %', sk.code;
-    end if;
-    if p_type = 'RECEIVE' and v_pl is not null then
-      select * into v_po_line from public.po_lines where id = v_pl and po_id = p_po and sku_id = sk.id for update;
-      if v_po_line.id is null then raise exception 'รายการไม่ตรงกับใบสั่งซื้อ: %', sk.code; end if;
-      if v_po_line.unit_id <> un.id then raise exception 'หน่วยรับไม่ตรงกับหน่วยในใบสั่งซื้อ: %', sk.code; end if;
-    end if;
+    if p_type = 'RECEIVE' and v_pl is not null
+       and not exists (select 1 from po_lines where id = v_pl and po_id = p_po and sku_id = sk.id) then
+      raise exception 'รายการไม่ตรงกับใบสั่งซื้อ: %', sk.code; end if;
 
     v_bq  := v_qty * un.ratio;
-    if p_type = 'RETURN' and ref.id is not null then
-      if not exists (select 1 from public.doc_lines src where src.doc_id = ref.id and src.sku_id = sk.id and src.unit_id = un.id) then
-        raise exception 'สินค้า/หน่วยนี้ไม่มีในใบขายต้นฉบับ: %', sk.code;
-      end if;
-      select (sum(src.unit_price * src.base_qty) / nullif(sum(src.base_qty),0)) * un.ratio
-             * case when ref.subtotal > 0 then greatest(ref.subtotal - ref.discount, 0) / ref.subtotal else 0 end
-        into v_pr from public.doc_lines src
-       where src.doc_id = ref.id and src.sku_id = sk.id and src.unit_id = un.id;
-      v_pr := coalesce(v_pr, 0);
-    else
-      v_pr := case when p_type = 'SALE' and not can_do('PRICE') then un.price
-                   else coalesce((l->>'price')::numeric, un.price) end;
-    end if;
-    if v_pr < 0 then raise exception 'ราคาต้องไม่ติดลบ: %', sk.code; end if;
-    if p_type = 'RECEIVE' and v_pl is not null then
-      v_ordered_base := v_po_line.qty * (select ratio from public.units where id = v_po_line.unit_id);
-      select coalesce(sum(dl.base_qty),0) into v_received_base
-        from public.doc_lines dl join public.docs dd on dd.id = dl.doc_id
-       where dl.po_line_id = v_pl and dd.doc_type = 'RECEIVE' and not dd.voided;
-      if v_received_base + v_bq > v_ordered_base then
-        raise exception 'รับสินค้าเกินจำนวนสั่งซื้อ: % (สั่ง % หน่วยฐาน, รับแล้ว % หน่วยฐาน)', sk.code, v_ordered_base, v_received_base;
-      end if;
-    end if;
+    v_pr  := case when p_type = 'SALE' and not can_do('PRICE') then un.price
+                  else coalesce((l->>'price')::numeric, un.price) end;
     v_sgn := case p_type when 'SALE' then -1 when 'RECEIVE' then 1 when 'RETURN' then 1
                          else case ref.doc_type when 'SALE' then 1 else -1 end end;
 
-    if p_type = 'RETURN' and ref.id is not null and
-       v_bq + coalesce((select sum(dl.base_qty) from doc_lines dl join docs dd on dd.id = dl.doc_id
-                         where dd.ref_doc = ref.id and dd.doc_type = 'RETURN' and not dd.voided and dl.sku_id = sk.id and dl.unit_id = un.id), 0)
-       > coalesce((select sum(base_qty) from doc_lines where doc_id = ref.id and sku_id = sk.id and unit_id = un.id), 0) then
-      raise exception 'คืนเกินจำนวนที่ขาย: %', sk.code; end if;
+    if p_type = 'RETURN' then
+      if v_bq + coalesce((select sum(dl.base_qty) from doc_lines dl join docs dd on dd.id = dl.doc_id
+                           where dd.doc_type = 'RETURN' and not dd.voided and dl.sku_id = sk.id
+                             and (dd.ref_doc = ref.id or dd.id = d.id)), 0)
+         > coalesce((select sum(base_qty) from doc_lines where doc_id = ref.id and sku_id = sk.id), 0) then
+        raise exception 'คืนเกินจำนวนที่ขาย: %', sk.code;
+      end if;
+    end if;
 
     if v_sgn < 0 and sk.stock - v_bq < 0 and not can_do('NEG_STOCK') then
       raise exception 'สต็อกไม่พอ: % (เหลือ %)', sk.code, sk.stock; end if;
@@ -714,11 +698,14 @@ begin
     update docs set voided = true where id = ref.id;
     if ref.po_id is not null then perform po_refresh(ref.po_id); end if;
   else
+    if coalesce(p_discount, 0) < 0 then raise exception 'ส่วนลดต้องไม่ติดลบ'; end if;
     v_disc := least(v_disc, v_sub);
     v_tax  := round((v_sub - v_disc) * v_vat, 2);
     v_tot  := v_sub - v_disc + v_tax;
+    if p_paid is not null and (p_paid < 0 or p_paid > v_tot) then
+      raise exception 'ยอดชำระต้องอยู่ระหว่าง 0 ถึงยอดสุทธิ (%)', v_tot;
+    end if;
     v_paid := coalesce(p_paid, v_tot);
-    if v_paid < 0 or v_paid > v_tot then raise exception 'ยอดชำระต้องอยู่ระหว่าง 0 ถึงยอดสุทธิ'; end if;
 
     if p_type = 'RETURN' then
       v_credit := v_tot - v_paid;
@@ -734,8 +721,8 @@ begin
                   order by created_at, id for update loop
           v_x := least(r.due, v_rem);
           update docs set paid = paid + v_x where id = r.id;
-          insert into payments(batch_id, doc_id, party_id, direction, method, amount, user_id, note)
-            values ('RET:' || d.id, r.id, p_party, 'IN', 'CREDIT_NOTE', v_x, u.id, d.doc_no);
+          insert into payments(batch_id, doc_id, party_id, direction, method, amount, shift_id, user_id, note)
+            values ('RET:' || d.id, r.id, p_party, 'IN', 'CREDIT_NOTE', v_x, v_shift, u.id, d.doc_no);
           v_rem := v_rem - v_x;
           exit when v_rem <= 0;
         end loop;
@@ -769,123 +756,120 @@ end $$;
 -- ===== 7. ชำระหนี้ =====
 create or replace function settle_party(p_batch text, p_party uuid, p_amount numeric, p_method text default 'CASH', p_note text default null)
 returns jsonb language plpgsql security definer set search_path = public as $$
-declare u app_users; pk parties; r record; v_due numeric; v_rem numeric; v_x numeric; v_dir text; v_n int := 0;
+declare u app_users; pk parties; r record; v_shift uuid; v_due numeric; v_rem numeric; v_x numeric; v_dir text; v_n int := 0;
 begin
-  select * into u from public._me();
+  if p_batch is null or length(btrim(p_batch)) = 0 then raise exception 'ไม่พบรหัสอ้างอิงการชำระ'; end if;
+  -- Serialize duplicate batch IDs globally and all settlements for this party.
+  perform pg_advisory_xact_lock(hashtextextended(p_batch, 0));
+  select * into u from _me();
   if u.id is null or u.role = 'VIEWER' then raise exception 'ไม่มีสิทธิ์ทำรายการ'; end if;
-  if nullif(trim(p_batch), '') is null then raise exception 'รหัสรายการชำระไม่ถูกต้อง'; end if;
-  perform pg_advisory_xact_lock(hashtextextended('settle_party:' || p_batch, 0));
-  if exists (select 1 from public.payments where batch_id = p_batch) then return jsonb_build_object('dup', true); end if;
   if p_method not in ('CASH','TRANSFER') then raise exception 'วิธีชำระไม่ถูกต้อง'; end if;
   if p_amount is null or p_amount <= 0 then raise exception 'จำนวนเงินต้องมากกว่า 0'; end if;
-  select * into pk from public.parties where id = p_party;
+  if exists (select 1 from payments where batch_id = p_batch) then return jsonb_build_object('dup', true); end if;
+  -- Party row lock prevents concurrent sessions from calculating the same outstanding balance.
+  select * into pk from parties where id = p_party for update;
   if pk.id is null then raise exception 'ไม่พบคู่ค้า'; end if;
   v_dir := case pk.kind when 'CUSTOMER' then 'IN' else 'OUT' end;
   if v_dir = 'OUT' and not can_do('STOCK_ADJ') then raise exception 'ไม่มีสิทธิ์จ่ายเจ้าหนี้'; end if;
-  select * into pk from public.parties where id = p_party for update;
-  if pk.id is null then raise exception 'ไม่พบคู่ค้า'; end if;
-  v_dir := case pk.kind when 'CUSTOMER' then 'IN' else 'OUT' end;
-  if v_dir = 'OUT' and not public.can_do('STOCK_ADJ') then raise exception 'ไม่มีสิทธิ์จ่ายเจ้าหนี้'; end if;
-  select coalesce(sum(total - paid), 0) into v_due from public.docs
+  select id into v_shift from shifts where user_id = u.id and closed_at is null;
+  if v_shift is null and coalesce((select (value #>> '{}')::boolean from settings where key = 'require_shift'), false) then
+    raise exception 'ต้องเปิดกะก่อนทำรายการ'; end if;
+  select coalesce(sum(total - paid), 0) into v_due from docs
    where party_id = p_party and doc_type in ('SALE','RECEIVE','OPENING') and not voided and total > paid;
   if p_amount > v_due then raise exception 'ยอดชำระ (%) เกินยอดค้าง (%)', p_amount, v_due; end if;
   v_rem := p_amount;
-  for r in select id, total - paid as due from public.docs
+  for r in select id, total - paid as due from docs
             where party_id = p_party and doc_type in ('SALE','RECEIVE','OPENING') and not voided and total > paid
             order by created_at, id for update loop
     v_x := least(r.due, v_rem);
-    update docs set paid = paid + v_x where id = r.id;
-    insert into payments(batch_id, doc_id, party_id, direction, method, amount, user_id, note)
-      values (p_batch, r.id, p_party, v_dir, p_method, v_x, u.id, p_note);
-    v_rem := v_rem - v_x; v_n := v_n + 1;
+    if v_x > 0 then
+      update docs set paid = paid + v_x where id = r.id;
+      insert into payments(batch_id, doc_id, party_id, direction, method, amount, shift_id, user_id, note)
+        values (p_batch, r.id, p_party, v_dir, p_method, v_x, v_shift, u.id, p_note);
+      v_rem := v_rem - v_x; v_n := v_n + 1;
+    end if;
     exit when v_rem <= 0;
   end loop;
+  if v_rem > 0 then raise exception 'จัดสรรยอดชำระไม่ครบ กรุณาลองใหม่'; end if;
   insert into audit_logs(user_id, action, detail)
     values (u.id, 'SETTLE_' || v_dir, jsonb_build_object('party', pk.name, 'amount', p_amount));
   return jsonb_build_object('dup', false, 'docs', v_n, 'amount', p_amount, 'remaining', v_due - p_amount);
 end $$;
 
--- ===== 8. ปรับสต็อก / หมวดหมู่ / จัดกลุ่มสินค้า =====
--- ===== 8. ปรับสต็อก / หมวดหมู่ / จัดกลุ่มสินค้า =====
+-- ===== 8. กะและลิ้นชักเงินสด =====
+create or replace function open_shift(p_open_cash numeric default 0) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare u app_users; sh shifts;
+begin
+  select * into u from _me();
+  if u.id is null or u.role = 'VIEWER' then raise exception 'ไม่มีสิทธิ์เปิดกะ'; end if;
+  if exists (select 1 from shifts where user_id = u.id and closed_at is null) then raise exception 'คุณมีกะที่เปิดอยู่แล้ว'; end if;
+  insert into shifts(user_id, open_cash) values (u.id, greatest(coalesce(p_open_cash, 0), 0)) returning * into sh;
+  return jsonb_build_object('id', sh.id, 'opened_at', sh.opened_at);
+end $$;
+
+create or replace function shift_summary(p_shift uuid) returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare u app_users; sh shifts; v jsonb;
+begin
+  select * into u from _me();
+  select * into sh from shifts where id = p_shift;
+  if u.id is null or sh.id is null then raise exception 'ไม่พบกะ'; end if;
+  if sh.user_id <> u.id and not is_manager() then raise exception 'ไม่มีสิทธิ์ดูกะของผู้อื่น'; end if;
+  select jsonb_build_object(
+    'shift', to_jsonb(sh),
+    'sales_count', (select count(*) from docs where shift_id = sh.id and doc_type = 'SALE' and not voided),
+    'sales_total', (select coalesce(sum(total), 0) from docs where shift_id = sh.id and doc_type = 'SALE' and not voided),
+    'by_method', (select coalesce(jsonb_object_agg(pay_method, t), '{}'::jsonb)
+                    from (select pay_method, sum(total) t from docs
+                           where shift_id = sh.id and doc_type = 'SALE' and not voided group by 1) x),
+    'returns_total', (select coalesce(sum(total), 0) from docs where shift_id = sh.id and doc_type = 'RETURN' and not voided),
+    'receives_total', (select coalesce(sum(total), 0) from docs where shift_id = sh.id and doc_type = 'RECEIVE' and not voided),
+    'doc_cash', (select coalesce(sum(cash), 0) from docs where shift_id = sh.id),
+    'pay_cash', (select coalesce(sum(case direction when 'IN' then amount else -amount end), 0)
+                   from payments where shift_id = sh.id and method = 'CASH')
+  ) into v;
+  return v || jsonb_build_object('expected_cash', sh.open_cash + (v->>'doc_cash')::numeric + (v->>'pay_cash')::numeric);
+end $$;
+
+create or replace function close_shift(p_shift uuid, p_counted numeric, p_note text default null) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare u app_users; sh shifts; v jsonb; v_exp numeric;
+begin
+  select * into u from _me();
+  select * into sh from shifts where id = p_shift for update;
+  if u.id is null or sh.id is null then raise exception 'ไม่พบกะ'; end if;
+  if sh.user_id <> u.id and not is_manager() then raise exception 'ไม่มีสิทธิ์ปิดกะของผู้อื่น'; end if;
+  if sh.closed_at is not null then raise exception 'กะนี้ปิดไปแล้ว'; end if;
+  if p_counted is null or p_counted < 0 then raise exception 'ต้องระบุเงินที่นับได้'; end if;
+  v := shift_summary(p_shift);
+  v_exp := (v->>'expected_cash')::numeric;
+  update shifts set closed_at = now(), counted_cash = p_counted, expected_cash = v_exp, note = p_note where id = p_shift;
+  insert into audit_logs(user_id, action, detail)
+    values (u.id, 'CLOSE_SHIFT', jsonb_build_object('shift', p_shift, 'expected', v_exp, 'counted', p_counted));
+  return v || jsonb_build_object('counted_cash', p_counted, 'variance', p_counted - v_exp);
+end $$;
+
+-- ===== 9. ปรับสต็อก / หมวดหมู่ / จัดกลุ่มสินค้า =====
 create or replace function adjust_stock(p_client_id text, p_sku uuid, p_counted numeric, p_note text default null) returns jsonb
 language plpgsql security definer set search_path = public as $$
 declare u app_users; sk skus; v_delta numeric;
 begin
-  select * into u from public._me();
-  if u.id is null or not public.can_do('STOCK_ADJ') then raise exception 'ไม่มีสิทธิ์ปรับสต็อก'; end if;
-  if nullif(trim(p_client_id), '') is null then raise exception 'รหัสคำขอไม่ถูกต้อง'; end if;
-  perform pg_advisory_xact_lock(hashtextextended('adjust_stock:' || p_client_id, 0));
-  if exists (select 1 from public.stock_moves where client_id = p_client_id) then return jsonb_build_object('dup', true); end if;
+  if exists (select 1 from stock_moves where client_id = p_client_id) then return jsonb_build_object('dup', true); end if;
+  select * into u from _me();
+  if u.id is null or not can_do('STOCK_ADJ') then raise exception 'ไม่มีสิทธิ์ปรับสต็อก'; end if;
   if p_counted is null or p_counted < 0 then raise exception 'จำนวนที่นับได้ต้องไม่ติดลบ'; end if;
   select * into sk from skus where id = p_sku for update;
   if sk.id is null then raise exception 'ไม่พบสินค้า'; end if;
   v_delta := p_counted - sk.stock;
-  -- บันทึกแม้ delta = 0 เพื่อให้ client_id เป็น idempotency record และไม่ถูกใช้ซ้ำภายหลัง
-  insert into public.stock_moves(sku_id, qty, reason, client_id, note, created_by)
-    values (sk.id, v_delta, 'ADJUST', p_client_id, p_note, u.id);
-  insert into public.audit_logs(user_id, action, detail)
-    values (u.id, 'ADJUST_STOCK', jsonb_build_object('sku', sk.code, 'from', sk.stock, 'to', p_counted));
+  if v_delta <> 0 then
+    insert into stock_moves(sku_id, qty, reason, client_id, note, created_by)
+      values (sk.id, v_delta, 'ADJUST', p_client_id, p_note, u.id);
+    insert into audit_logs(user_id, action, detail)
+      values (u.id, 'ADJUST_STOCK', jsonb_build_object('sku', sk.code, 'from', sk.stock, 'to', p_counted));
+  end if;
   return jsonb_build_object('dup', false, 'delta', v_delta);
 end $$;
-
--- RPC ที่ UI เรียกใช้เพื่อเพิ่ม/แก้ไขคู่ค้า (ไม่ใช้ direct table write fallback)
-create or replace function public.upsert_party(
-  p_id uuid default null,
-  p_kind text default 'CUSTOMER',
-  p_code text default null,
-  p_name text default '',
-  p_phone text default null,
-  p_address text default null,
-  p_credit_limit numeric default 0,
-  p_active boolean default true
-) returns jsonb
-language plpgsql security definer
-set search_path = public, pg_temp
-as $$
-declare
-  u public.app_users;
-  v public.parties;
-  v_kind text := upper(coalesce(nullif(trim(p_kind), ''), 'CUSTOMER'));
-  v_name text := trim(coalesce(p_name, ''));
-  v_credit numeric := coalesce(p_credit_limit, 0);
-  v_code text := nullif(trim(p_code), '');
-begin
-  select * into u from public._me();
-  if u.id is null or u.role = 'VIEWER' then raise exception 'ไม่มีสิทธิ์จัดการคู่ค้า'; end if;
-  if v_kind not in ('CUSTOMER','SUPPLIER') then raise exception 'ประเภทคู่ค้าไม่ถูกต้อง'; end if;
-  if v_name = '' then raise exception 'ต้องระบุชื่อคู่ค้า'; end if;
-  if v_credit < 0 then raise exception 'วงเงินเชื่อต้องไม่ติดลบ'; end if;
-
-  if p_id is null then
-    insert into public.parties(kind, code, name, phone, address, credit_limit, active)
-    values (v_kind, v_code, v_name, nullif(trim(p_phone), ''), nullif(trim(p_address), ''), v_credit, coalesce(p_active,true))
-    returning * into v;
-  else
-    if not public.can_do('STOCK_ADJ') then raise exception 'ไม่มีสิทธิ์แก้ไขคู่ค้า'; end if;
-    select * into v from public.parties where id = p_id for update;
-    if v.id is null then raise exception 'ไม่พบคู่ค้า'; end if;
-    if v.kind <> v_kind and (
-      exists (select 1 from public.docs where party_id = p_id) or
-      exists (select 1 from public.purchase_orders where supplier_id = p_id) or
-      exists (select 1 from public.payments where party_id = p_id)
-    ) then raise exception 'ไม่สามารถเปลี่ยนประเภทคู่ค้าที่มีประวัติธุรกรรมแล้ว'; end if;
-    update public.parties
-       set kind = v_kind, code = v_code, name = v_name,
-           phone = nullif(trim(p_phone), ''), address = nullif(trim(p_address), ''),
-           credit_limit = v_credit, active = coalesce(p_active,true)
-     where id = p_id returning * into v;
-  end if;
-
-  insert into public.audit_logs(user_id, action, detail)
-  values (u.id, case when p_id is null then 'CREATE_PARTY' else 'UPDATE_PARTY' end,
-          jsonb_build_object('party_id', v.id, 'kind', v.kind, 'code', v.code));
-  return jsonb_build_object('id', v.id, 'code', v.code, 'kind', v.kind, 'name', v.name, 'active', v.active);
-end;
-$$;
-revoke all on function public.upsert_party(uuid,text,text,text,text,text,numeric,boolean) from public, anon;
-grant execute on function public.upsert_party(uuid,text,text,text,text,text,numeric,boolean) to authenticated;
-
-
 
 create or replace function set_product_categories(p_product uuid, p_cats uuid[]) returns void
 language plpgsql security definer set search_path = public as $$
@@ -984,11 +968,11 @@ end $$;
 do $$
 declare t text;
 begin
-  foreach t in array array['app_users','products','skus','units','categories','product_categories','parties',
+  foreach t in array array['app_users','products','skus','units','categories','product_categories','parties','shifts',
                            'purchase_orders','po_lines','docs','doc_lines','payments','stock_moves','settings','audit_logs'] loop
     execute format('alter table %I enable row level security', t);
   end loop;
-  foreach t in array array['app_users','products','skus','units','categories','product_categories','parties',
+  foreach t in array array['app_users','products','skus','units','categories','product_categories','parties','shifts',
                            'purchase_orders','po_lines','docs','doc_lines','payments','stock_moves','settings'] loop
     execute format('drop policy if exists read_all on %I', t);
     execute format('create policy read_all on %I for select to authenticated using (true)', t);
@@ -1005,11 +989,8 @@ create policy read_mgr on audit_logs for select to authenticated using (is_manag
 
 revoke all on all tables in schema public from anon, authenticated;
 grant usage on schema public to authenticated;
-grant select on products, units, categories, product_categories, parties, purchase_orders, po_lines, docs, doc_lines,
+grant select on products, skus, units, categories, product_categories, parties, shifts, purchase_orders, po_lines, docs, doc_lines,
                 payments, stock_moves, settings, audit_logs, stock_check, v_open_docs, v_balances to authenticated;
-revoke select on skus from authenticated;
-grant select (id, product_id, seq, code, legacy_sku, variant, barcode, base_unit, stock, min_stock, active)
-  on skus to authenticated;
 grant select (id, auth_id, email, name, role, flags, active, created_at) on app_users to authenticated;
 grant insert, update, delete on products, units, categories, product_categories to authenticated;
 grant insert, update, delete on parties to authenticated;
@@ -1022,10 +1003,9 @@ grant execute on function me(), can_do(text), is_manager(), is_staff(), claim_fi
   set_setting(text, jsonb), upsert_product_item(uuid, text, text, text, text, text, numeric, numeric, numeric, numeric, text, text),
   create_po(text, uuid, jsonb, text, date), cancel_po(uuid),
   post_doc(text, text, uuid, numeric, text, numeric, jsonb, uuid, uuid, text),
-  settle_party(text, uuid, numeric, text, text),
-  adjust_stock(text, uuid, numeric, text), upsert_party(uuid, text, text, text, text, text, numeric, boolean),
-  set_product_categories(uuid, uuid[]), move_skus(uuid[], uuid), create_group(text, uuid[]),
-  remove_from_group(uuid[]), report_summary(timestamptz, timestamptz)
+  settle_party(text, uuid, numeric, text, text), open_shift(numeric), shift_summary(uuid), close_shift(uuid, numeric, text),
+  adjust_stock(text, uuid, numeric, text), set_product_categories(uuid, uuid[]),
+  move_skus(uuid[], uuid), create_group(text, uuid[]), remove_from_group(uuid[]), report_summary(timestamptz, timestamptz)
   to authenticated;
 
 -- ===== 12. รูปสินค้า (Storage) =====
@@ -1040,6 +1020,7 @@ create policy "pos upload product images" on storage.objects
 insert into settings(key, value) values
   ('schema_version', '"1.1.0"'),
   ('vat_rate', '0'),
+  ('require_shift', 'false'),
   ('shop', '{"name":"","address":"","phone":"","tax_id":""}')
   on conflict (key) do nothing;
 
@@ -1178,6 +1159,7 @@ alter table public.units enable row level security;
 alter table public.categories enable row level security;
 alter table public.product_categories enable row level security;
 alter table public.parties enable row level security;
+alter table public.shifts enable row level security;
 alter table public.purchase_orders enable row level security;
 alter table public.po_lines enable row level security;
 alter table public.docs enable row level security;
@@ -1196,6 +1178,7 @@ drop policy if exists read_all on public.units;
 drop policy if exists read_all on public.categories;
 drop policy if exists read_all on public.product_categories;
 drop policy if exists read_all on public.parties;
+drop policy if exists read_all on public.shifts;
 drop policy if exists read_all on public.purchase_orders;
 drop policy if exists read_all on public.po_lines;
 drop policy if exists read_all on public.docs;
@@ -1212,6 +1195,7 @@ drop policy if exists business_active_read on public.units;
 drop policy if exists business_active_read on public.categories;
 drop policy if exists business_active_read on public.product_categories;
 drop policy if exists business_active_read on public.parties;
+drop policy if exists business_active_read on public.shifts;
 drop policy if exists business_active_read on public.purchase_orders;
 drop policy if exists business_active_read on public.po_lines;
 drop policy if exists business_active_read on public.docs;
@@ -1233,6 +1217,8 @@ create policy business_active_read on public.categories
 create policy business_active_read on public.product_categories
   for select to authenticated using (public.me() is not null);
 create policy business_active_read on public.parties
+  for select to authenticated using (public.me() is not null);
+create policy business_active_read on public.shifts
   for select to authenticated using (public.me() is not null);
 create policy business_active_read on public.purchase_orders
   for select to authenticated using (public.me() is not null);
@@ -1289,7 +1275,7 @@ create policy parties_staff_insert on public.parties
   for insert to authenticated with check (public.is_staff());
 
 -- Transaction tables remain RPC-write-only under the grants in schema.sql.
--- Do not add direct INSERT/UPDATE/DELETE policies to purchase_orders,
+-- Do not add direct INSERT/UPDATE/DELETE policies to shifts, purchase_orders,
 -- po_lines, docs, doc_lines, payments, stock_moves, or settings.
 
 insert into public.settings(key, value)
@@ -1413,26 +1399,19 @@ grant execute on function public.family_device_status() to authenticated;
 -- Run after schema 1.1.0 and migrations through 1.1.3.
 create or replace function public.catalog_snapshot()
 returns jsonb
-language plpgsql
+language sql
 stable
-security definer
+security invoker
 set search_path = public, pg_temp
 as $$
-declare
-  v_user public.app_users;
-  v_cost boolean;
-begin
-  select * into v_user from public._me();
-  if v_user.id is null then raise exception 'กรุณาเข้าสู่ระบบก่อนโหลดข้อมูลสินค้า'; end if;
-  v_cost := public.can_do('STOCK_ADJ');
-  return jsonb_build_object(
+  select jsonb_build_object(
     'p', coalesce((select jsonb_agg(jsonb_build_object(
       'id', id, 'code', code, 'name', name, 'image_url', image_url
     ) order by id) from public.products), '[]'::jsonb),
     's', coalesce((select jsonb_agg(jsonb_build_object(
       'id', id, 'product_id', product_id, 'seq', seq, 'code', code,
       'variant', variant, 'barcode', barcode, 'base_unit', base_unit,
-      'cost', case when v_cost then cost else null end, 'stock', stock, 'min_stock', min_stock
+      'cost', cost, 'stock', stock, 'min_stock', min_stock
     ) order by id) from public.skus), '[]'::jsonb),
     'u', coalesce((select jsonb_agg(jsonb_build_object(
       'id', id, 'sku_id', sku_id, 'name', name, 'ratio', ratio,
@@ -1448,12 +1427,7 @@ begin
       'id', id, 'code', code, 'name', name, 'kind', kind, 'active', active
     ) order by id) from public.parties), '[]'::jsonb)
   );
-end;
 $$;
-
-revoke all on function public.catalog_snapshot() from public, anon;
-grant execute on function public.catalog_snapshot() to authenticated;
-
 
 revoke all on function public.catalog_snapshot() from public, anon;
 grant execute on function public.catalog_snapshot() to authenticated;
@@ -1546,7 +1520,7 @@ notify pgrst, 'reload schema';
 -- ## ที่มา: db/migrations/restore-business-backup-1.1.0.sql
 -- ############################################################################
 
--- SMART-POS V1.3.6: transactional business-data restore for schema 1.2.3.
+-- SMART-POS V1.3.6: transactional business-data restore for schema 1.1.0.
 -- Apply only after reviewing the matching schema.sql. Restore replaces business rows.
 
 create or replace function public.restore_business_backup(p_payload jsonb)
@@ -1582,7 +1556,7 @@ begin
   end if;
   if p_payload->>'format' is distinct from 'SMART_POS_BACKUP'
      or p_payload->>'formatVersion' is distinct from '2'
-     or p_payload->>'schemaFingerprint' is distinct from 'smart-pos-schema-1.2.3-12-table' then
+     or p_payload->>'schemaFingerprint' is distinct from 'smart-pos-schema-1.1.0-16-table' then
     raise exception 'รูปแบบ Backup หรือ Schema ไม่ตรงกับระบบนี้';
   end if;
   if p_payload->>'sourceAuthUserId' is null
@@ -1598,7 +1572,7 @@ begin
     raise exception 'Schema Version ของ Backup ไม่ตรงกับฐานข้อมูลปัจจุบัน';
   end if;
 
-  if p_payload->'tables' is distinct from '["products","categories","parties","skus","units","product_categories","purchase_orders","po_lines","docs","doc_lines","payments","stock_moves"]'::jsonb then
+  if p_payload->'tables' is distinct from '["products","categories","parties","skus","units","product_categories","shifts","purchase_orders","po_lines","docs","doc_lines","payments","stock_moves"]'::jsonb then
     raise exception 'รายการตารางใน Backup ไม่ครบหรือไม่ตรงตามที่ระบบอนุญาต';
   end if;
   if jsonb_typeof(p_payload->'data') <> 'object' then
@@ -1607,7 +1581,7 @@ begin
 
   foreach v_table in array array[
     'products','categories','parties','skus','units','product_categories',
-    'purchase_orders','po_lines','docs','doc_lines','payments','stock_moves'
+    'shifts','purchase_orders','po_lines','docs','doc_lines','payments','stock_moves'
   ] loop
     if jsonb_typeof(p_payload->'data'->v_table) is distinct from 'array' then
       raise exception 'ข้อมูลตาราง % ไม่ถูกต้องหรือไม่ครบ', v_table;
@@ -1632,6 +1606,7 @@ begin
   delete from public.docs;
   delete from public.po_lines;
   delete from public.purchase_orders;
+  delete from public.shifts;
   delete from public.product_categories;
   delete from public.units;
   delete from public.skus;
@@ -1652,6 +1627,8 @@ begin
     select * from jsonb_populate_recordset(null::public.units, p_payload->'data'->'units');
   insert into public.product_categories
     select * from jsonb_populate_recordset(null::public.product_categories, p_payload->'data'->'product_categories');
+  insert into public.shifts
+    select * from jsonb_populate_recordset(null::public.shifts, p_payload->'data'->'shifts');
   insert into public.purchase_orders
     select * from jsonb_populate_recordset(null::public.purchase_orders, p_payload->'data'->'purchase_orders');
   insert into public.po_lines
@@ -1706,6 +1683,7 @@ begin
     'skus', jsonb_array_length(p_payload->'data'->'skus'),
     'units', jsonb_array_length(p_payload->'data'->'units'),
     'product_categories', jsonb_array_length(p_payload->'data'->'product_categories'),
+    'shifts', jsonb_array_length(p_payload->'data'->'shifts'),
     'purchase_orders', jsonb_array_length(p_payload->'data'->'purchase_orders'),
     'po_lines', jsonb_array_length(p_payload->'data'->'po_lines'),
     'docs', jsonb_array_length(p_payload->'data'->'docs'),
@@ -1739,7 +1717,7 @@ notify pgrst, 'reload schema';
 -- The return type changes from integer to jsonb, so PostgreSQL requires DROP.
 drop function if exists public.delete_skus(uuid[]);
 
-create or replace function public.delete_skus(p_ids uuid[])
+create function public.delete_skus(p_ids uuid[])
 returns jsonb
 language plpgsql
 security definer
@@ -1855,26 +1833,19 @@ grant execute on function public.set_skus_active(uuid[], boolean) to authenticat
 -- Include SKU active state in the single catalog request.
 create or replace function public.catalog_snapshot()
 returns jsonb
-language plpgsql
+language sql
 stable
-security definer
+security invoker
 set search_path = public, pg_temp
 as $$
-declare
-  v_user public.app_users;
-  v_cost boolean;
-begin
-  select * into v_user from public._me();
-  if v_user.id is null then raise exception 'กรุณาเข้าสู่ระบบก่อนโหลดข้อมูลสินค้า'; end if;
-  v_cost := public.can_do('STOCK_ADJ');
-  return jsonb_build_object(
+  select jsonb_build_object(
     'p', coalesce((select jsonb_agg(jsonb_build_object(
       'id', id, 'code', code, 'name', name, 'image_url', image_url
     ) order by id) from public.products), '[]'::jsonb),
     's', coalesce((select jsonb_agg(jsonb_build_object(
       'id', id, 'product_id', product_id, 'seq', seq, 'code', code,
       'variant', variant, 'barcode', barcode, 'base_unit', base_unit,
-      'cost', case when v_cost then cost else null end, 'stock', stock, 'min_stock', min_stock, 'active', active
+      'cost', cost, 'stock', stock, 'min_stock', min_stock, 'active', active
     ) order by id) from public.skus), '[]'::jsonb),
     'u', coalesce((select jsonb_agg(jsonb_build_object(
       'id', id, 'sku_id', sku_id, 'name', name, 'ratio', ratio,
@@ -1890,12 +1861,7 @@ begin
       'id', id, 'code', code, 'name', name, 'kind', kind, 'active', active
     ) order by id) from public.parties), '[]'::jsonb)
   );
-end;
 $$;
-
-revoke all on function public.catalog_snapshot() from public, anon;
-grant execute on function public.catalog_snapshot() to authenticated;
-
 
 revoke all on function public.catalog_snapshot() from public, anon;
 grant execute on function public.catalog_snapshot() to authenticated;
@@ -2167,7 +2133,7 @@ end $$;
 grant execute on function public.sku_size_key(text) to authenticated;
 
 drop function if exists public._sku_recode_rows(text);
-create or replace function public._sku_recode_rows(p_mode text)
+create function public._sku_recode_rows(p_mode text)
 returns table(id uuid, new_code text, group_no integer)
 language sql stable security invoker
 set search_path = public, pg_temp
@@ -2293,9 +2259,11 @@ set search_path = public, pg_temp
 as $$
 declare v_pin jsonb; v_state jsonb; v_fails integer; v_until timestamptz;
 begin
-  select value into v_pin from public.app_secrets where key = 'delete_pin';
+  select value into v_pin from public.app_secrets where key = 'delete_pin' for share;
   if v_pin is null then return jsonb_build_object('ok', false, 'reason', 'no_pin'); end if;
-  select value into v_state from public.app_secrets where key = 'delete_pin_state';
+  insert into public.app_secrets(key, value) values ('delete_pin_state', '{"fails":0}'::jsonb)
+    on conflict (key) do nothing;
+  select value into v_state from public.app_secrets where key = 'delete_pin_state' for update;
   v_fails := coalesce((v_state->>'fails')::integer, 0);
   v_until := nullif(v_state->>'locked_until', '')::timestamptz;
   if v_until is not null and v_until > now() then
@@ -2517,7 +2485,7 @@ notify pgrst, 'reload schema';
 
 
 -- ############################################################################
--- ## 14/14 health-fix-recode-1.2.2 (เติมทุน/ราคา เรียงตัวอักษรแล้วรันรหัส; รวม RPC/UI integrity fixes ใน schema)
+-- ## 14/15 health-fix-recode-1.2.2 (เติมทุน/ราคา เรียงตัวอักษรแล้วรันรหัส)
 -- ## ที่มา: db/migrations/health-fix-recode-1.2.2.sql
 -- ############################################################################
 
@@ -2621,23 +2589,113 @@ notify pgrst, 'reload schema';
 
 
 -- ############################################################################
--- ## 15/15 remove-shifts-1.2.3 (ลบระบบกะเดิมออกทั้งหมด)
--- ## ที่มา: db/migrations/remove-shifts-1.2.3.sql
+-- ## 15/15 upsert-party-1.2.3 (เพิ่ม RPC บันทึกลูกค้า/ผู้จำหน่าย)
+-- ## ที่มา: db/migrations/upsert-party-1.2.3.sql
 -- ############################################################################
 
--- SMART-POS 1.2.3: remove the obsolete shift workflow completely.
--- Sales documents, document lines, stock movements and payments are retained.
--- Shift records and shift-only columns are intentionally discarded.
+-- SMART-POS DB patch 1.2.3
+-- Add the party upsert RPC used by src/features/finance/finance.js.
+-- Authorization intentionally matches the existing direct-table fallback:
+--   - create: any active non-VIEWER staff account (is_staff)
+--   - update: STOCK_ADJ permission (OWNER/MANAGER or explicitly flagged staff)
 
-drop function if exists public.close_shift(uuid, numeric, text);
-drop function if exists public.shift_summary(uuid);
-drop function if exists public.open_shift(numeric);
-alter table if exists public.docs drop column if exists shift_id;
-alter table if exists public.payments drop column if exists shift_id;
-drop table if exists public.shifts;
+create or replace function public.upsert_party(
+  p_id uuid,
+  p_kind text,
+  p_code text,
+  p_name text,
+  p_phone text,
+  p_address text,
+  p_credit_limit numeric,
+  p_active boolean
+) returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_user public.app_users;
+  v_party public.parties;
+begin
+  select * into v_user from public._me();
+  if v_user.id is null then
+    raise exception 'บัญชีนี้ไม่มีสิทธิ์ใช้งาน';
+  end if;
+
+  if p_kind is null or p_kind not in ('CUSTOMER', 'SUPPLIER') then
+    raise exception 'ประเภทคู่ค้าไม่ถูกต้อง';
+  end if;
+  if nullif(trim(coalesce(p_name, '')), '') is null then
+    raise exception 'กรุณาระบุชื่อคู่ค้า';
+  end if;
+  if coalesce(p_credit_limit, 0) < 0 then
+    raise exception 'วงเงินเชื่อต้องไม่ติดลบ';
+  end if;
+  if p_active is null then
+    raise exception 'สถานะการใช้งานไม่ถูกต้อง';
+  end if;
+
+  if p_id is null then
+    if not public.is_staff() then
+      raise exception 'ไม่มีสิทธิ์เพิ่มลูกค้าหรือผู้จำหน่าย';
+    end if;
+
+    insert into public.parties (
+      kind, code, name, phone, address, credit_limit, active
+    ) values (
+      p_kind, nullif(trim(coalesce(p_code, '')), ''), trim(p_name),
+      nullif(trim(coalesce(p_phone, '')), ''),
+      nullif(trim(coalesce(p_address, '')), ''),
+      coalesce(p_credit_limit, 0), p_active
+    )
+    returning * into v_party;
+  else
+    if not public.can_do('STOCK_ADJ') then
+      raise exception 'ไม่มีสิทธิ์แก้ไขลูกค้าหรือผู้จำหน่าย';
+    end if;
+
+    select * into v_party
+      from public.parties
+      where id = p_id
+      for update;
+    if not found then
+      raise exception 'ไม่พบลูกค้าหรือผู้จำหน่ายที่ต้องการแก้ไข';
+    end if;
+    if v_party.kind <> p_kind then
+      raise exception 'ประเภทคู่ค้าไม่ตรงกับข้อมูลเดิม';
+    end if;
+
+    update public.parties
+       set code = nullif(trim(coalesce(p_code, '')), ''),
+           name = trim(p_name),
+           phone = nullif(trim(coalesce(p_phone, '')), ''),
+           address = nullif(trim(coalesce(p_address, '')), ''),
+           credit_limit = coalesce(p_credit_limit, 0),
+           active = p_active
+     where id = p_id
+     returning * into v_party;
+  end if;
+
+  return jsonb_build_object(
+    'id', v_party.id,
+    'code', v_party.code,
+    'kind', v_party.kind,
+    'name', v_party.name,
+    'phone', v_party.phone,
+    'address', v_party.address,
+    'credit_limit', v_party.credit_limit,
+    'active', v_party.active
+  );
+end;
+$$;
+
+revoke all on function public.upsert_party(uuid, text, text, text, text, text, numeric, boolean)
+  from public, anon, authenticated;
+grant execute on function public.upsert_party(uuid, text, text, text, text, text, numeric, boolean)
+  to authenticated;
 
 insert into public.settings(key, value)
-values ('schema_version', '"1.2.3"'::jsonb)
+values ('schema_version', '"1.2.4"'::jsonb)
 on conflict (key) do update set value = excluded.value;
 
 notify pgrst, 'reload schema';
