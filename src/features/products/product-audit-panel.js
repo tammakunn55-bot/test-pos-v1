@@ -5,6 +5,7 @@
 (function (root) {
   "use strict";
   function create({ $, POSApi, toast, esc, nf, load, edit, pApply, csvCell, downloadCsv, dstr, exportProductsCsv, getState }) {
+    let fillMarkupPct = 30;
     function auditTags(s) {
       if (!String($("#pim").value).startsWith("audit:") || !s.audit) return "";
       return s.audit.map(t => ` <span class="tag ${POSProductAudit.TYPES[t].level === "info" ? "" : "low"}">${esc(POSProductAudit.TYPES[t].label)}</span>`).join("");
@@ -54,7 +55,7 @@
     <p class="m sm">ทำตามลำดับ 1 → 4 ทุกขั้นมีตัวอย่างให้ตรวจก่อนบันทึก และดาวน์โหลด CSV สำรองก่อนเปลี่ยนข้อมูล ขั้นที่ 4 ควรทำเป็นขั้นสุดท้ายเพราะเปลี่ยนรหัสสินค้า</p>
     ${step(1, "ล้างช่องว่าง/อักขระซ่อนในชื่อ", C.NAME_SPACE, "ตัดช่องว่างซ้อน/หน้า-หลัง และอักขระมองไม่เห็น", "fixspace", "แก้อัตโนมัติ")}
     ${step(2, "จัดกลุ่มตามชื่อ", C.NAME_HAS_VARIANT, "ชื่อกลุ่มไม่มีขนาด/ยี่ห้อต่อท้าย สินค้าชื่อเดียวกันรวมเป็นกลุ่มเดียว", "regroup", "จัดกลุ่มตามชื่อ")}
-    ${step(3, "เติมต้นทุน/ราคาขายที่เป็น 0", (C.NO_COST || 0) + (C.NO_PRICE || 0), "ไม่มีทุน → ทุน = 80% ของราคาขาย · ไม่มีราคาขาย → ทุน + 30% (ไม่ทับค่าที่มีอยู่แล้ว)", "fill", "เติมทุน/ราคา")}
+    ${step(3, "เติมต้นทุน/ราคาขายที่เป็น 0", (C.NO_COST || 0) + (C.NO_PRICE || 0), "ไม่มีทุน → ทุน = 80% ของราคาขาย · ไม่มีราคาขาย → บวกกำไรจากทุนตามเปอร์เซ็นต์ที่กำหนด (ไม่ทับราคาที่มีอยู่แล้ว)", "fill", "เติมทุน/ราคา")}
     ${step(4, "เรียงตามตัวอักษรแล้วรันรหัสใหม่", 0, "เรียงกลุ่ม ก–ฮ / A–Z รหัสกลุ่ม G0001… และรหัสสินค้า = รหัสกลุ่ม + ลำดับขนาด (เล็กไปใหญ่)", "alpha", "เรียงและรันรหัส")}
     ${manual ? `<p class="m sm">ต้องตรวจเอง (ระบบไม่เดาให้ เพราะแก้ผิดกระทบเงิน/สต็อก): ${manual}</p>` : ""}
     <div class="row" style="margin-top:8px"><button data-act="dbcheck">ตรวจฐานข้อมูลจริง (สต็อกเทียบประวัติ)</button></div>
@@ -63,19 +64,24 @@
     const money = v => Number(v || 0).toLocaleString("th-TH", { maximumFractionDigits: 2 });
     function fillPanel() {
       const out = $("#audit-out"), round = !!($("#fill-round") && $("#fill-round").checked);
-      const plan = POSProductHealth.planFill(getState().S, { roundPrice: round }), st = plan.stats;
+      const plan = POSProductHealth.planFill(getState().S, { roundPrice: round, markupPct: fillMarkupPct }), st = plan.stats;
       window.POSFillPlan = plan;
       const rows = plan.items.slice(0, 40).map(i => `<tr><td>${esc(i.code)}</td><td>${esc(i.name)} ${esc(i.variant)}</td><td class="r">${i.cost != null ? `${money(i.oldCost)} → <b>${money(i.cost)}</b>` : "—"}</td><td class="m">${i.units.map(u => `${esc(u.name)}: ${money(u.oldPrice)} → <b>${money(u.price)}</b>`).join("<br>") || "—"}</td></tr>`).join("");
       out.innerHTML = `<div class="card" style="padding:10px;margin-top:10px">
     <h3>เติมต้นทุน/ราคาขายที่เป็น 0</h3>
-    <p class="m sm">ไม่มีต้นทุน → ต้นทุน = 80% ของราคาขาย (ต่อหน่วยฐาน) · ไม่มีราคาขาย → ต้นทุน × ขนาดหน่วย + 30% ระบบเติมเฉพาะช่องที่ยังเป็น 0 ไม่ทับค่าที่กรอกไว้ ต้นทุนที่เติมเป็นค่าประมาณ รายงานกำไรจากสินค้านี้ต่อจากนี้จะอิงค่านั้น ควรไล่แก้เป็นต้นทุนจริงเมื่อรับสินค้าครั้งถัดไป</p>
-    <label class="m sm"><input type="checkbox" id="fill-round" ${round ? "checked" : ""}> ปัดราคาขายที่เติมเป็นบาทเต็ม</label>
+    <p class="m sm">ไม่มีต้นทุน → ต้นทุน = 80% ของราคาขาย (ต่อหน่วยฐาน) · ไม่มีราคาขาย → ต้นทุน × ขนาดหน่วย × (1 + % กำไร) ระบบเติมเฉพาะช่องราคาที่เป็น 0 ไม่ทับราคาที่มีอยู่แล้ว ต้นทุนที่เติมเป็นค่าประมาณ ควรตรวจสอบก่อนยืนยัน</p>
+    <div class="row" style="align-items:end;gap:10px"><label class="m sm" style="flex:1">กำไรเพิ่มจากราคาทุน (%)<input id="fill-markup" type="number" min="0" max="500" step="0.5" value="${fillMarkupPct}" style="width:100%"></label><label class="m sm" style="flex:1"><input type="checkbox" id="fill-round" ${round ? "checked" : ""}> ปัดราคาขายเป็นบาทเต็ม</label></div>
     ${plan.items.length ? `<p><b>เติมทุน ${nf(st.cost)} รายการ · เติมราคา ${nf(st.price)} หน่วย</b> (${nf(st.skus)} สินค้า)</p>
     <div style="overflow:auto;max-height:280px"><table class="lt"><thead><tr><th>รหัส</th><th>สินค้า</th><th>ต้นทุน</th><th>ราคาขาย</th></tr></thead><tbody>${rows}</tbody></table></div>${plan.items.length > 40 ? `<p class="m sm">แสดง 40 จาก ${nf(plan.items.length)} รายการ</p>` : ""}` : '<p class="m">ไม่มีรายการที่เติมอัตโนมัติได้ ✓</p>'}
     ${plan.skipped.length ? `<p class="low sm"><b>ต้องกรอกเอง ${nf(plan.skipped.length)} รายการ (ข้อมูลไม่พอให้คำนวณ):</b><br>${plan.skipped.slice(0, 15).map(x => `${esc(x.code)} ${esc(x.name)} ${esc(x.variant || "")} — ${esc(x.reason)}`).join("<br>")}</p>` : ""}
     <button class="bad" id="fill-apply" ${getState().canEdit && plan.items.length ? "" : "disabled"}>ยืนยันเติมทุน/ราคา ${nf(st.skus)} สินค้า</button>
   </div>`;
       $("#fill-round").onchange = fillPanel;
+      $("#fill-markup").onchange = () => {
+        const value = Number($("#fill-markup").value);
+        if (!Number.isFinite(value) || value < 0 || value > 500) { toast("เปอร์เซ็นต์กำไรต้องอยู่ระหว่าง 0 ถึง 500"); $("#fill-markup").value = fillMarkupPct; return; }
+        fillMarkupPct = value; fillPanel();
+      };
       $("#fill-apply")?.addEventListener("click", applyFill);
     }
     async function applyFill() {

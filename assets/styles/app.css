@@ -364,3 +364,8 @@ nav .t.on{border-color:var(--ink);border-radius:12px}
 .pk-add{display:flex;align-items:center;gap:6px}.pk-add button{width:40px;min-height:40px;padding:0;font-size:22px;line-height:1}.pk-in{color:var(--ok);font-weight:700;font-size:13px;white-space:nowrap}
 .pk-cnt{padding:6px 2px;color:var(--mute);font-size:12px}
 @media(max-width:700px){.pk-row{grid-template-columns:32px minmax(0,1fr) 64px auto;gap:6px;padding:0 8px}.pk-row .pk-v{display:none}.pk-wrap{height:300px!important}}
+/* Hierarchical category list */
+.bl li.cat-child{padding-left:20px;background:var(--soft)}
+.bl li.cat-parent{font-weight:600}
+.bl li.cat-parent span:last-child,.bl li.cat-child span:last-child{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:4px}
+.bl li.cat-child small{font-weight:400}

@@ -140,12 +140,14 @@ function build(c) {
   $("#cl").innerHTML = [...PL.keys()].map(k => `<option value="${esc(k)}">`).join("");
   $("#gl").innerHTML = [...G.values()].map(g => `<option value="${esc(g.code)}">${esc(g.name)}</option>`).join("");
   const pc = $("#pcat").value;
-  $("#pcat").innerHTML = '<option value="">ทุกหมวดหมู่</option>' + CATS.map(x => `<option value="${x.id}">${esc(x.name)}</option>`).join("");
+  const catLabel = x => x.parent_id ? `　↳ ${x.name}` : x.name;
+  $("#pcat").innerHTML = '<option value="">ทุกหมวดหมู่</option>' + CATS.filter(x => !x.parent_id).map(x => `<option value="${x.id}">${esc(x.name)}</option>${CATS.filter(y => y.parent_id === x.id).map(y => `<option value="${y.id}">${esc(catLabel(y))}</option>`).join("")}`).join("");
   $("#pcat").value = pc;
   const sc = $("#scat").value || ls.get("scat", "");
-  $("#scat").innerHTML = '<option value="">สินค้าทั้งหมด</option>' + CATS.map(x => `<option value="${x.id}">${esc(x.name)}</option>`).join("") + '<option value="__none__">ยังไม่มีหมวดหมู่</option>';
+  $("#scat").innerHTML = '<option value="">สินค้าทั้งหมด</option>' + CATS.filter(x => !x.parent_id).map(x => `<option value="${x.id}">${esc(x.name)}</option>${CATS.filter(y => y.parent_id === x.id).map(y => `<option value="${y.id}">　↳ ${esc(y.name)}</option>`).join("")}`).join("") + '<option value="__none__">ยังไม่มีหมวดหมู่</option>';
   $("#scat").value = [...$("#scat").options].some(o => o.value === sc) ? sc : "";
   AuditPanel.auditUi();
+  if (typeof Categories !== "undefined" && Categories) Categories.render();
 }
 let catalogLoadInFlight = null;
 async function load() {
@@ -201,7 +203,9 @@ const custId = () => PL.get($("#cust").value.trim()) || null;
 function sSearch() {
   const q = POSProductSearch.parseQuery($("#q").value); QTY = q.qty; QW = q.words;
   const sc = $("#scat").value, stockMode = $("#sale-stock")?.value || "all", sortMode = $("#sale-sort")?.value || "relevance";
-  const pool = (!sc ? SK : SK.filter(s => sc === "__none__" ? !(PC.get(s.g) || { size: 0 }).size : (PC.get(s.g) || new Set()).has(sc)))
+  const selectedCategory = CATS.find(c => c.id === sc);
+  const saleCategoryIds = selectedCategory && !selectedCategory.parent_id ? new Set([sc, ...CATS.filter(c => c.parent_id === sc).map(c => c.id)]) : sc;
+  const pool = (!sc ? SK : SK.filter(s => sc === "__none__" ? !(PC.get(s.g) || { size: 0 }).size : (saleCategoryIds instanceof Set ? [...saleCategoryIds].some(id => (PC.get(s.g) || new Set()).has(id)) : (PC.get(s.g) || new Set()).has(sc))))
     .filter(s => stockMode === "available" ? s.stock > 0 : stockMode === "low" ? s.stock > 0 && s.min > 0 && s.stock <= s.min : stockMode === "out" ? s.stock <= 0 : true);
   let ranked = q.words.length ? POSProductSearch.search(pool, q.words) : [...pool];
   if (sortMode === "name") ranked.sort((a,b) => POSProductSearch.compare(a,b));
@@ -327,7 +331,16 @@ async function pay() {
       return;
     }
   } else {
-    msg("ออฟไลน์: บิลจะถูกเก็บรอซิงก์ และสต็อกจะถูกตรวจอีกครั้งเมื่อเชื่อมต่อฐานข้อมูล", 1);
+    if (method === "CREDIT") {
+      msg("ออฟไลน์ยังไม่อนุญาตให้ขายเชื่อ เพราะตรวจสอบลูกหนี้และวงเงินกับฐานข้อมูลกลางไม่ได้", 1);
+      return;
+    }
+    const shortages = cart.filter(line => line.q * line.u.r > line.s.stock);
+    if (shortages.length) {
+      msg("ออฟไลน์: จำนวนสินค้าเกินสต็อกสำเนาในเครื่อง กรุณาลดจำนวนหรือเชื่อมต่อฐานข้อมูลเพื่อตรวจสต็อก", 1);
+      return;
+    }
+    msg("ออฟไลน์: บิลเงินสด/โอนจะถูกเก็บรอซิงก์ สต็อกจะตรวจซ้ำเมื่อเชื่อมต่อฐานข้อมูล", 1);
   }
   const t0 = performance.now(), t = total(), pid = method === "CREDIT" ? custId() : null, rv = method === "CASH" ? (parseFloat($("#recv").value) || t) : t;
   const doc = { cid: uid(), pm: method, party: pid, cn: pid ? $("#cust").value : "", disc: disc(), paid: method === "CREDIT" ? 0 : null,
@@ -347,28 +360,54 @@ async function pay() {
   msg(`บันทึกบิล ${fmt(t)} บาท ใน ${Math.round(performance.now() - t0)} มิลลิวินาที`); $("#q").focus(); flush();
 }
 async function flush() {
-  if (busy) return; busy = true;
+  if (busy || !navigator.onLine || !ME) { updateSyncStatus(); return; }
+  busy = true;
   let committed = false;
   try {
     for (;;) {
       const d = POSSyncQueue.peek(); if (!d) break;
-      const { data, error } = await POSApi.rpc("post_doc", { p_client_id: d.cid, p_type: "SALE", p_party: d.party, p_discount: d.disc, p_pay_method: d.pm, p_paid: d.paid, p_lines: d.lines });
+      let response;
+      try {
+        response = await POSApi.rpc("post_doc", { p_client_id: d.cid, p_type: "SALE", p_party: d.party, p_discount: d.disc, p_pay_method: d.pm, p_paid: d.paid, p_lines: d.lines });
+      } catch (networkError) {
+        // A rejected fetch is not a server rejection: keep the original pending record.
+        msg("เชื่อมต่อฐานข้อมูลไม่ได้ บิลยังอยู่ในคิวและจะส่งใหม่เมื่อออนไลน์: " + (networkError.message || networkError), 1);
+        break;
+      }
+      const { data, error } = response || {};
       if (error) {
         const m = error.message || "";
         if (/JWT|expired|not authenticated|PGRST30\d/i.test(m) || /^PGRST30\d$/.test(error.code || "")) { msg("เซสชันหมดอายุ ออกจากระบบแล้วเข้าใหม่ (บิลยังอยู่ในเครื่อง ไม่หาย)", 1); break; }
-        if (!error.code && /fetch|network|Failed/i.test(m)) break;
-        POSSyncQueue.reject(d, m);
+        if (!error.code && /fetch|network|Failed/i.test(m)) {
+          msg("การเชื่อมต่อขัดข้อง บิลยังอยู่ในคิวและจะส่งใหม่เมื่อออนไลน์", 1); break;
+        }
+        try { POSSyncQueue.reject(d, m); }
+        catch (queueError) {
+          msg("เซิร์ฟเวอร์ปฏิเสธบิล แต่บันทึกสำเนาในรายการไม่สำเร็จ บิลเดิมยังคงอยู่ในคิว: " + (queueError.message || queueError), 1);
+          break;
+        }
         Sound.error();
         msg("เซิร์ฟเวอร์ปฏิเสธบิล: " + m + " (เก็บข้อมูลไว้ให้ส่งซ้ำได้)", 1);
         await load();
         continue;
       }
-      POSSyncQueue.ack(d.cid);
+      if (!data || !data.doc_no) {
+        msg("เซิร์ฟเวอร์ตอบกลับไม่ครบ บิลยังคงอยู่ในคิวเพื่อป้องกันข้อมูลสูญหาย", 1);
+        break;
+      }
+      try { POSSyncQueue.ack(d.cid); }
+      catch (queueError) {
+        // Server may already have committed. Retrying the same CID is idempotent.
+        msg("เซิร์ฟเวอร์บันทึกบิลแล้ว แต่ยืนยันคิวในเครื่องไม่สำเร็จ ระบบจะตรวจซ้ำด้วยรหัสบิลเดิม: " + (queueError.message || queueError), 1);
+        break;
+      }
       ls.set("deviceLastUpload", Date.now());
       committed = true;
       Sound.success();
       if (last && last.cid === d.cid) { last.no = data.doc_no; ls.set("last", last); }
     }
+  } catch (error) {
+    msg("ส่งบิลค้างไม่สำเร็จ บิลยังเก็บอยู่ในเครื่อง: " + (error.message || error), 1);
   } finally {
     busy = false;
     if (committed && POSSyncQueue.pendingCount() === 0) await load();
@@ -491,7 +530,8 @@ function pApply(prune) {
   const w = POSProductSearch.words($("#pq").value), g = $("#pg").value.trim().toLowerCase(), c = $("#pcat").value, m = $("#pim").value, st = $("#pst").value; PW = w;
   const ca = $("#pclearall"); if (ca) ca.style.display = isOwner() && S.length ? "" : "none";
   const pinCard = $("#pin-card"); if (pinCard) pinCard.style.display = isOwner() ? "" : "none";
-  rows = POSInventoryCore.filterSkus({ skus: S, words: w, group: g, category: c, imageMode: m, productCategories: PC, stockMode: st });
+  const categoryIds = c && CATS.some(x => x.id === c && !x.parent_id) ? new Set([c, ...CATS.filter(x => x.parent_id === c).map(x => x.id)]) : c;
+  rows = POSInventoryCore.filterSkus({ skus: S, words: w, group: g, category: categoryIds, imageMode: m, productCategories: PC, stockMode: st });
   if (w.length && m !== "dup") rows = POSProductSearch.rank(rows, w);   // best match first while searching
   if (psort.key && (!w.length || psortExplicit)) rows = rows.slice().sort((a, b) => psort.dir * PSORT[psort.key](a, b));
   // A filter change must not leave hidden rows selected: bulk delete / archive would otherwise act on items the user cannot see.
@@ -838,9 +878,9 @@ function edit(id, fromNav) {
   <label>รูปกลุ่ม (ใช้ร่วมกันทุกตัวในกลุ่ม)</label><div style="display:flex;gap:10px;align-items:center"><img id="pv" src="${isUrl(s.img) ? esc(s.img) : ""}" alt="" class="th" style="width:72px;height:72px" onerror="this.style.visibility='hidden'"><div style="flex:1"><input type="file" id="imgf" accept="image/*" ${ro}><div class="m sm" id="imgs"></div></div></div>
   <label>ยี่ห้อ/สี/ขนาด</label><input id="e_v" value="${esc(s.v)}" ${ro}><label>บาร์โค้ด</label><input id="e_b" value="${esc(s.bc)}" inputmode="numeric" ${ro}>
   <div class="row"><div><label>ต้นทุนต่อหน่วยฐาน</label><input id="e_c" type="number" min="0" step="any" inputmode="decimal" value="${s.cost}" ${ro}></div><div><label>จุดสั่งซื้อขั้นต่ำ (เตือนใกล้หมด)</label><input id="e_min" type="number" min="0" step="any" inputmode="decimal" value="${s.min}" ${ro}></div></div>
-  <label>หน่วยขาย (แถวแรก = หน่วยฐาน/หน่วยนับสต็อก · อัตราส่วน = หน่วยฐานต่อ 1 หน่วยนี้)</label><div id="us">${s.units.map((u, i) => unitRow(u, i, ro)).join("")}</div>
+  <label>หน่วยขาย (แถวแรก = หน่วยฐาน/หน่วยนับสต็อก · อัตราส่วน = หน่วยฐานต่อ 1 หน่วยนี้)</label><small class="m">ตัวอย่าง: หน่วยฐาน 1 เมตร ราคา 100 บาท · ครึ่งเมตรใส่อัตราส่วน 0.5 · 1 แพ็กที่มี 12 ชิ้นใส่ 12</small><div id="us">${s.units.map((u, i) => unitRow(u, i, ro)).join("")}</div>
   <div class="row"><button id="uadd" ${ro}>เพิ่มหน่วยย่อย</button><label style="margin:0;display:flex;gap:6px;align-items:center">บวกเพิ่ม %<input id="mk" type="number" value="10" style="width:64px" ${ro}></label><button id="ucalc" ${ro}>คำนวณราคาย่อย</button></div>
-  <label>หมวดหมู่ของกลุ่ม</label><div id="e_cats" style="display:flex;flex-wrap:wrap;gap:8px">${CATS.map(c => `<label style="margin:0;display:flex;gap:4px;align-items:center;color:var(--ink)"><input type="checkbox" data-c="${c.id}" style="width:auto" ${(PC.get(s.g) || new Set()).has(c.id) ? "checked" : ""} ${ro}>${esc(c.name)}</label>`).join("") || '<span class="m sm">ยังไม่มีหมวดหมู่ (เพิ่มที่แท็บตั้งค่า)</span>'}</div>
+  <label>หมวดหมู่ของกลุ่ม</label><div id="e_cats" style="display:flex;flex-wrap:wrap;gap:8px">${CATS.map(c => `<label style="margin:0;display:flex;gap:4px;align-items:center;color:var(--ink)"><input type="checkbox" data-c="${c.id}" style="width:auto" ${(PC.get(s.g) || new Set()).has(c.id) ? "checked" : ""} ${ro}>${esc(c.parent_id ? `${CATS.find(parent => parent.id === c.parent_id)?.name || "หมวดหลัก"} / ${c.name}` : c.name)}</label>`).join("") || '<span class="m sm">ยังไม่มีหมวดหมู่ (เพิ่มที่แท็บตั้งค่า)</span>'}</div>
   <label class="dr-check"><input id="e_act" type="checkbox" ${s.active !== false ? "checked" : ""} ${ro}> เปิดใช้งาน (แสดงในหน้าขาย)</label>
   <label>ปรับสต็อก (นับจริง เป็นหน่วยฐาน: ${esc(s.unit)})</label><div class="row"><input id="e_stk" type="number" step="any" inputmode="decimal" placeholder="จำนวนที่นับได้" ${ro}><input id="e_stkn" placeholder="เหตุผล" ${ro}><button id="e_stkb" ${ro}>ปรับสต็อก</button></div>
   <div class="row dr-foot"><button class="pri" id="esave" ${ro}>บันทึก</button>${next ? `<button id="esavenext" ${ro}>บันทึกและถัดไป ›</button>` : ""}<button id="eclose">ปิด</button></div>${canEdit ? "" : '<p class="m">บัญชีนี้ดูได้อย่างเดียว</p>'}`;
@@ -849,7 +889,7 @@ function edit(id, fromNav) {
   $("#dr").oninput = dirty; $("#dr").onchange = dirty;
   $("#uadd").onclick = () => { $("#us").insertAdjacentHTML("beforeend", unitRow({ n: "", r: 1, p: 0 }, 9, "")); dirty(); };
   $("#us").onclick = e => { if (e.target.classList.contains("xu")) { e.target.closest(".ut").remove(); dirty(); } };
-  $("#ucalc").onclick = () => { const R = [...$("#us").children], b = +R[0].children[2].value, m = 1 + (+$("#mk").value || 0) / 100; R.slice(1).forEach(r => r.children[2].value = Math.ceil(b * (+r.children[1].value) * m)); dirty(); };
+  $("#ucalc").onclick = () => { const R = [...$("#us").children], b = Number(R[0]?.children[2].value), pct = Number($("#mk").value); if (!(b >= 0) || !(pct >= 0) || pct > 500) return toast("ตรวจสอบราคาหน่วยฐานและเปอร์เซ็นต์บวกเพิ่ม (0–500%)"); R.slice(1).forEach(r => { const ratio = Number(r.children[1].value); if (ratio > 0) r.children[2].value = Math.ceil(b * ratio * (1 + pct / 100)); }); dirty(); };
   $("#eclose").onclick = () => closeEdit();
   $("#e_addvar").onclick = () => { if (!closeEdit()) return; Bulk.openVariants(s); };
   $("#esave").onclick = () => save(s);
@@ -888,31 +928,48 @@ async function upImg(s, file) {
 }
 async function save(s, thenId) {
   const b = $("#esave"), b2 = $("#esavenext"); const lock = v => { b.disabled = v; if (b2) b2.disabled = v; };
-  lock(true); const errs = [], chk = r => { if (r.error) errs.push(r.error.message); };
+  lock(true);
   const fail = m => { lock(false); toast(m); return false; };
   const name = $("#e_g").value.trim(), cost = $("#e_c").value.trim() === "" ? 0 : Number($("#e_c").value), min = $("#e_min").value.trim() === "" ? 0 : Number($("#e_min").value), bc = $("#e_b").value.trim(), active = $("#e_act").checked;
-  const R = [...$("#us").children].map(r => ({ id: r.dataset.id, n: r.children[0].value.trim(), r: +r.children[1].value || 1, p: +r.children[2].value || 0 })).filter(u => u.n);
+  const R = [...$("#us").children].map((r, i) => ({
+    id: r.dataset.id || null,
+    n: r.children[0].value.trim(),
+    r: i === 0 ? 1 : (r.children[1].value.trim() === "" ? NaN : Number(r.children[1].value)),
+    p: r.children[2].value.trim() === "" ? 0 : Number(r.children[2].value)
+  }));
   if (!R.length) return fail("ต้องมีหน่วยฐานอย่างน้อย 1 หน่วย");
   if (!name) return fail("ชื่อกลุ่มสินค้าต้องไม่ว่าง");
-  if (!isFinite(cost) || cost < 0) return fail("ต้นทุนต้องเป็นตัวเลขตั้งแต่ 0 ขึ้นไป");
-  if (!isFinite(min) || min < 0) return fail("จุดสั่งซื้อขั้นต่ำต้องเป็นตัวเลขตั้งแต่ 0 ขึ้นไป");
-  if (R.some(u => u.p < 0)) return fail("ราคาขายต้องไม่ติดลบ");
-  if (R.some((u, i) => i > 0 && !(u.r > 0))) return fail("อัตราส่วนหน่วยย่อยต้องมากกว่า 0");
+  if (!Number.isFinite(cost) || cost < 0) return fail("ต้นทุนต้องเป็นตัวเลขตั้งแต่ 0 ขึ้นไป");
+  if (!Number.isFinite(min) || min < 0) return fail("จุดสั่งซื้อขั้นต่ำต้องเป็นตัวเลขตั้งแต่ 0 ขึ้นไป");
+  if (R.some(u => !u.n)) return fail("กรุณากรอกชื่อหน่วยขายให้ครบทุกแถว");
+  if (R.some(u => !Number.isFinite(u.p) || u.p < 0)) return fail("ราคาขายต้องเป็นตัวเลขตั้งแต่ 0 ขึ้นไป");
+  if (R.some((u, i) => i > 0 && (!Number.isFinite(u.r) || u.r <= 0))) return fail("อัตราส่วนหน่วยย่อยต้องเป็นตัวเลขมากกว่า 0");
   const names = R.map(u => u.n.toLowerCase()); if (new Set(names).size !== names.length) return fail("ชื่อหน่วยขายซ้ำกัน กรุณาตั้งชื่อให้ต่างกัน");
   if (bc) { const dup = S.find(x => x.id !== s.id && x.active !== false && (x.bc === bc || x.units.some(u => u.bc === bc))); if (dup) return fail(`บาร์โค้ดนี้ซ้ำกับ ${dup.code} (${dup.name}) กรุณาตรวจสอบ`); }
-  if (name !== s.name) chk(await POSApi.from("products").update({ name }).eq("id", s.g));
-  const upd = await POSApi.from("skus").update({ variant: $("#e_v").value.trim(), barcode: bc || null, base_unit: R[0].n, cost, min_stock: min }).eq("id", s.id).select("id");
-  if (upd.error) errs.push(upd.error.message); else if (!Array.isArray(upd.data) || !upd.data.length) errs.push("บันทึกสินค้าไม่สำเร็จ (ไม่มีสิทธิ์หรือไม่พบข้อมูล)");
-  if (active !== (s.active !== false)) { const r = await POSApi.rpc("set_skus_active", { p_ids: [s.id], p_active: active }); if (r.error) errs.push(r.error.message); }
-  const cats = [...document.querySelectorAll("#e_cats input:checked")].map(x => x.dataset.c), old = [...(PC.get(s.g) || [])];
-  if (cats.length !== old.length || cats.some(c => !old.includes(c))) chk(await POSApi.rpc("set_product_categories", { p_product: s.g, p_cats: cats }));
-  const keep = new Set(R.map(u => u.id).filter(Boolean));
-  for (const u of s.units) if (!keep.has(u.id)) { const r = await POSApi.from("units").delete().eq("id", u.id); if (r.error) errs.push(`ลบหน่วย ${u.n} ไม่ได้ (อาจถูกใช้ในบิลแล้ว): ${r.error.message}`); }
-  for (const [i, u] of R.entries()) { const row = { name: u.n, ratio: i === 0 ? 1 : u.r, price: u.p }; chk(u.id ? await POSApi.from("units").update(row).eq("id", u.id) : await POSApi.from("units").insert({ ...row, sku_id: s.id })); }
-  lock(false); await load();   // reload even on partial failure so the table shows what was really saved
-  if (errs.length) { toast(errs[0]); if (curEdit === s.id) edit(s.id, true); return; }
-  editDirty = false; toast("บันทึกแล้ว");
-  if (thenId && S.some(x => x.id === thenId)) edit(thenId, true); else closeEdit(true);
+  const cats = [...document.querySelectorAll("#e_cats input:checked")].map(x => x.dataset.c);
+  try {
+    const result = await POSApi.rpc("save_product_editor", {
+      p_sku: s.id,
+      p_name: name,
+      p_variant: $("#e_v").value.trim(),
+      p_barcode: bc || null,
+      p_base_unit: R[0].n,
+      p_cost: cost,
+      p_min_stock: min,
+      p_active: active,
+      p_units: R.map((u, i) => ({ id: u.id, name: u.n, ratio: i === 0 ? 1 : u.r, price: u.p })),
+      p_categories: cats
+    });
+    if (result.error) return fail(result.error.message || "บันทึกสินค้าไม่สำเร็จ");
+    editDirty = false;
+    lock(false);
+    const loaded = await load();
+    if (!loaded) { toast("บันทึกข้อมูลแล้ว แต่โหลดรายการล่าสุดไม่สำเร็จ กรุณากดรีเฟรชข้อมูล"); return; }
+    toast("บันทึกสินค้าและหน่วยขายเรียบร้อยแล้ว");
+    if (thenId && S.some(x => x.id === thenId)) edit(thenId, true); else closeEdit(true);
+  } catch (error) {
+    fail(error.message || "บันทึกสินค้าไม่สำเร็จ");
+  }
 }
 
 // ===== Feature module: system diagnostics =====
@@ -1021,12 +1078,32 @@ document.addEventListener("keydown", e => {
 // ===== เข้าสู่ระบบ =====
 async function start(user) {
   $("#lg").style.display = "none"; $("#app").style.display = "flex"; setView(ls.get("view", "group")); showFail();
+  let offlineContextUsed = false;
   try {
     const context = await ShopContext.load();
     ME = context.user; DBV = context.dbVersion; VAT = context.vatRate; SHOP = { ...context.shop };
+    // Cache only the last verified context needed to reopen the sales screen.
+    // Offline permissions are deliberately downgraded to CASHIER; local data is never
+    // treated as authority for stock edits, management, voids, or other privileged work.
+    if (ME && ME.id && DBV) {
+      ls.set("offlineContext", {
+        user: { id: ME.id, email: ME.email || "", name: ME.name || "" },
+        dbVersion: DBV, vatRate: VAT, shop: SHOP, verifiedAt: Date.now()
+      });
+    }
   } catch (contextError) {
-    ME = null; DBV = null; VAT = 0; SHOP = {};
-    banner("โหลดข้อมูลร้าน/สิทธิ์ไม่สำเร็จ: " + esc(contextError.message || contextError), "e");
+    const cachedContext = !navigator.onLine ? ls.get("offlineContext", null) : null;
+    if (cachedContext && cachedContext.user && cachedContext.user.id && cachedContext.dbVersion) {
+      ME = { ...cachedContext.user, role: "CASHIER", flags: [], active: true };
+      DBV = String(cachedContext.dbVersion);
+      VAT = Number(cachedContext.vatRate) || 0;
+      SHOP = cachedContext.shop && typeof cachedContext.shop === "object" ? { ...cachedContext.shop } : {};
+      offlineContextUsed = true;
+      banner("ออฟไลน์: ใช้สิทธิ์ขายแบบจำกัดจากเซสชันที่เคยตรวจสอบแล้ว การจัดการสินค้าและข้อมูลสำคัญต้องออนไลน์", "w");
+    } else {
+      ME = null; DBV = null; VAT = 0; SHOP = {};
+      banner("โหลดข้อมูลร้าน/สิทธิ์ไม่สำเร็จ: " + esc(contextError.message || contextError), "e");
+    }
   }
   canMgr = POSPermissions.canManage(ME);
   canEdit = POSPermissions.canEditStock(ME);
@@ -1051,6 +1128,7 @@ async function start(user) {
   info(); ShopSettings.render();
   const ok = await load();
   if (!ok && !c) banner("โหลดสินค้าไม่ได้: " + esc(load.err || "ตรวจอินเทอร์เน็ตและสิทธิ์ผู้ใช้"), "e");
+  else if (!ok && offlineContextUsed) banner("ออฟไลน์: ใช้ข้อมูลสินค้าในเครื่องและสิทธิ์ขายแบบจำกัด บิลจะรอส่งเมื่อออนไลน์", "w");
   else if (!ok) banner("ออฟไลน์ ใช้ข้อมูลสินค้าที่บันทึกไว้ในเครื่อง");
   flush(); updateSyncStatus(); startDevicePresence(); $("#q").focus();
 }
@@ -1075,9 +1153,9 @@ window.addEventListener("online", () => {
   updateSyncStatus(); flush();
   refreshSharedData("online");
 });
-window.addEventListener("focus", () => { refreshSharedData("focus"); updateFamilyDevicePresence(); });
+window.addEventListener("focus", () => { flush(); refreshSharedData("focus"); updateFamilyDevicePresence(); });
 document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "visible") { refreshSharedData("visible"); updateFamilyDevicePresence(); }
+  if (document.visibilityState === "visible") { flush(); refreshSharedData("visible"); updateFamilyDevicePresence(); }
 });
 window.addEventListener("offline", () => {
   banner("ออฟไลน์: บิลใหม่จะถูกเก็บในเครื่องและส่งเมื่อกลับมาออนไลน์", "w");

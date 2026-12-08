@@ -12,7 +12,8 @@ test('database compatibility rejects missing, malformed, old and wrong-major ver
   const ctx = loadScript('src/config/version.js', { window: {} });
   const version = ctx.window.POS_VERSION;
   assert.equal(version.isDatabaseCompatible('1.2.4'), false);   // 1.2.4 still has the shift tables/RPCs and the old backup table list
-  assert.equal(version.isDatabaseCompatible('1.2.5'), true);
+  assert.equal(version.isDatabaseCompatible('1.2.5'), false);
+  assert.equal(version.isDatabaseCompatible('1.2.6'), true);
   assert.equal(version.isDatabaseCompatible('1.2.3'), false);
   assert.equal(version.isDatabaseCompatible('1.1.9'), false);
   assert.equal(version.isDatabaseCompatible('2.0.0'), false);
@@ -46,12 +47,12 @@ test('release metadata and service worker cache are aligned', () => {
   assert.equal(manifest.icons.length, 2);
   for (const icon of manifest.icons) assert.equal(fs.existsSync(icon.src.replace(/^\.\//, '')), true);
   const sw = fs.readFileSync('sw.js', 'utf8');
-  assert.match(sw, /smart-pos-shell-v1\.7\.1-noshift-db1/);
+  assert.match(sw, /smart-pos-shell-v1\.7\.5-production-db1/);
   assert.match(sw, /assets\/icons\/icon-192\.png/);
 });
 
 test('database SQL contains guards for return source, payment range and settlement serialization', () => {
-  const sql = fs.readFileSync('db/FULL-INSTALL-1.6.3.sql', 'utf8');
+  const sql = fs.readFileSync('db/FULL-INSTALL-1.7.0.sql', 'utf8');
   assert.match(sql, /การคืนสินค้าต้องอ้างอิงใบขายต้นทาง/);
   assert.match(sql, /p_paid < 0 or p_paid > v_tot/);
   assert.match(sql, /pg_advisory_xact_lock\(hashtextextended\(p_batch, 0\)\)/);
@@ -108,12 +109,13 @@ test('product table row height is owned by one source (JS sets --rh, CSS does no
   assert.match(js, /RH = mobileMq\.matches \? 72 : 56/);
 });
 
-test('product editor validates input and refuses silent zero-row updates', () => {
+test('product editor validates input and delegates writes to the atomic server RPC', () => {
   const js = fs.readFileSync('src/app.js', 'utf8');
   assert.match(js, /บาร์โค้ดนี้ซ้ำกับ/);
-  assert.match(js, /ราคาขายต้องไม่ติดลบ/);
+  assert.match(js, /ราคาขายต้องเป็นตัวเลขตั้งแต่ 0 ขึ้นไป/);
   assert.match(js, /min_stock: min/);
-  assert.match(js, /\.select\("id"\);\s*\n\s*if \(upd\.error\)/);
+  assert.match(js, /POSApi\.rpc\("save_product_editor"/);
+  assert.match(js, /Number\.isFinite\(u\.r\)/);
 });
 
 test('return form never builds an unquoted numeric attribute selector (it throws and keeps the save button disabled)', () => {
@@ -263,4 +265,125 @@ test('product import is split out of app.js, loaded before it, and the editor re
   assert.match(app, /POSProductImport\.create\(/);
   assert.equal(app.split('editDirty = false; curEdit = null;').length - 1, 2);   // resetDrawer() itself + the unsaved-changes close path
   for (const text of [html, sw]) assert.ok(text.indexOf('product-import.js') > 0 && text.indexOf('product-import.js') < text.indexOf('app.js'));
+});
+
+
+test('offline startup can use a previously verified context but downgrades permissions to cashier', () => {
+  const source = fs.readFileSync('src/app.js', 'utf8');
+  assert.match(source, /const cachedContext = !navigator\.onLine \? ls\.get\("offlineContext", null\) : null/);
+  assert.match(source, /role: "CASHIER", flags: \[\], active: true/);
+  assert.match(source, /ออฟไลน์: ใช้ข้อมูลสินค้าในเครื่องและสิทธิ์ขายแบบจำกัด/);
+});
+
+test('release uses the current full-install SQL for database guard regression checks', () => {
+  assert.equal(fs.existsSync('db/FULL-INSTALL-1.7.0.sql'), true);
+  const sql = fs.readFileSync('db/FULL-INSTALL-1.7.0.sql', 'utf8');
+  assert.match(sql, /การคืนสินค้าต้องอ้างอิงใบขายต้นทาง/);
+  assert.match(sql, /pg_advisory_xact_lock\(hashtextextended\(p_batch, 0\)\)/);
+});
+
+
+test('missing selling prices use configurable markup on base cost and unit ratio without overwriting existing prices', () => {
+  const ctx = loadScript('src/features/products/product-regroup.js', { window: {} });
+  loadScript('src/features/products/product-health.js', ctx);
+  const plan = ctx.window.POSProductHealth.planFill([
+    { id: 'sku1', code: 'P1', name: 'สินค้า', cost: 100, active: true, units: [
+      { id: 'u1', n: 'ชิ้น', r: 1, p: 0 },
+      { id: 'u2', n: 'แพ็ค', r: 2, p: 250 },
+      { id: 'u3', n: 'ลัง', r: 5, p: 0 }
+    ] }
+  ], { markupPct: 20 });
+  assert.equal(plan.stats.price, 2);
+  assert.equal(JSON.stringify(plan.items[0].units.map(u => [u.id, u.price])), JSON.stringify([['u1', 120], ['u3', 600]]));
+  assert.throws(() => ctx.window.POSProductHealth.planFill([], { markupPct: 501 }), /0 ถึง 500/);
+});
+
+
+test('category hierarchy is included in catalog SQL and offline filters include descendants', () => {
+  const sql = fs.readFileSync('db/FULL-INSTALL-1.7.0.sql', 'utf8');
+  assert.match(sql, /parent_id uuid references categories\(id\) on delete set null/);
+  assert.match(sql, /'parent_id', parent_id/);
+  const core = loadScript('src/features/inventory/inventory-core.js', { window: {}, Set });
+  const coreSet = Set;
+  const skus = [{ id:'s1', g:'p1', gcode:'', name:'one', t:'one', stock:1, min:0, img:'' }, { id:'s2', g:'p2', gcode:'', name:'two', t:'two', stock:1, min:0, img:'' }];
+  const pc = new Map([['p1', new Set(['main'])], ['p2', new Set(['child'])]]);
+  const result = core.window.POSInventoryCore.filterSkus({ skus, words:[], group:'', category:new coreSet(['main','child']), imageMode:'', productCategories:pc, stockMode:'' });
+  assert.equal(result.length, 2);
+});
+
+
+test('product editor writes through one atomic RPC and does not issue partial client-side table writes', () => {
+  const js = fs.readFileSync('src/app.js', 'utf8');
+  const start = js.indexOf('async function save(s, thenId)');
+  const end = js.indexOf('// ===== Feature module: system diagnostics =====', start);
+  const editor = js.slice(start, end);
+  assert.match(editor, /POSApi\.rpc\("save_product_editor"/);
+  assert.doesNotMatch(editor, /POSApi\.from\("(products|skus|units)"\)\.(update|insert|delete)/);
+  const full = fs.readFileSync('db/FULL-INSTALL-1.7.0.sql', 'utf8');
+  const patch = fs.readFileSync('db/PATCH-1.7.5-production-hardening.sql', 'utf8');
+  for (const sql of [full, patch]) {
+    assert.match(sql, /create or replace function (public\.)?save_product_editor\(/);
+    assert.match(sql, /grant execute on function public\.save_product_editor\(uuid,text,text,text,text,numeric,numeric,boolean,jsonb,uuid\[\]\) to authenticated/);
+    assert.match(sql, /หน่วยนี้มีประวัติในบิล\/ใบสั่งซื้อ จึงเปลี่ยนชื่อหรืออัตราส่วนไม่ได้/);
+    assert.match(sql, /ลบหน่วยขายไม่ได้ เพราะมีประวัติในบิลหรือใบสั่งซื้อ/);
+  }
+});
+
+test('category hierarchy trigger serializes parent selection and enforces only two levels', () => {
+  const full = fs.readFileSync('db/FULL-INSTALL-1.7.0.sql', 'utf8');
+  const patch = fs.readFileSync('db/PATCH-1.7.5-production-hardening.sql', 'utf8');
+  for (const sql of [full, patch]) {
+    assert.match(sql, /for update;\s*if not found then\s*raise exception 'เลือกหมวดหมู่หลักที่ถูกต้อง/);
+    assert.match(sql, /หมวดหมู่ที่มีหมวดย่อยอยู่แล้ว ไม่สามารถย้ายไปเป็นหมวดย่อยได้/);
+  }
+});
+
+
+test('purchase-order creation is idempotent and locks SKU/unit rows against concurrent unit edits', () => {
+  const full = fs.readFileSync('db/FULL-INSTALL-1.7.0.sql', 'utf8');
+  const patch = fs.readFileSync('db/PATCH-1.7.5-production-hardening.sql', 'utf8');
+  for (const sql of [full, patch]) {
+    assert.match(sql, /pg_advisory_xact_lock\(hashtextextended\(p_client_id, 0\)\)/);
+    assert.ok(sql.indexOf("can_do('STOCK_ADJ') then raise exception 'ไม่มีสิทธิ์สั่งซื้อ'") < sql.indexOf('if found then return jsonb_build_object(\'id\', po.id'));
+    assert.match(sql, /from (public\.)?skus where id = \(l->>'sku_id'\)::uuid for update/);
+    assert.match(sql, /from (public\.)?units where id = nullif\(l->>'unit_id', ''\)::uuid and sku_id = sk.id for update/);
+  }
+});
+
+
+test('offline bill flush keeps queued bills on rejected network calls and only acknowledges confirmed server documents', () => {
+  const js = fs.readFileSync('src/app.js', 'utf8');
+  const start = js.indexOf('async function flush()');
+  const end = js.indexOf('function showFail()', start);
+  const flush = js.slice(start, end);
+  assert.match(flush, /if \(busy \|\| !navigator\.onLine \|\| !ME\)/);
+  assert.match(flush, /catch \(networkError\)/);
+  assert.match(flush, /บิลยังอยู่ในคิว/);
+  assert.match(flush, /if \(!data \|\| !data\.doc_no\)/);
+  assert.ok(flush.indexOf('if (!data || !data.doc_no)') < flush.indexOf('POSSyncQueue.ack(d.cid)'));
+});
+
+
+test('offline checkout blocks credit sales and cached-stock overselling before queuing a bill', () => {
+  const js = fs.readFileSync('src/app.js', 'utf8');
+  const start = js.indexOf('async function pay()');
+  const end = js.indexOf('async function flush()', start);
+  const pay = js.slice(start, end);
+  assert.match(pay, /if \(method === "CREDIT"\)[\s\S]*?return;/);
+  assert.match(pay, /cart\.filter\(line => line\.q \* line\.u\.r > line\.s\.stock\)/);
+  assert.ok(pay.indexOf('if (shortages.length)') < pay.indexOf('POSSyncQueue.enqueue(doc)'));
+});
+
+
+test('app compatibility gate requires schema 1.2.6 and SQL paths set it after the new RPCs exist', () => {
+  const version = fs.readFileSync('src/config/version.js', 'utf8');
+  const full = fs.readFileSync('db/FULL-INSTALL-1.7.0.sql', 'utf8');
+  const patch = fs.readFileSync('db/PATCH-1.7.5-production-hardening.sql', 'utf8');
+  assert.match(version, /dbPatch: "1\.2\.6"/);
+  for (const sql of [full, patch]) {
+    const marker = sql.lastIndexOf('1.2.6');
+    assert.ok(marker > 0);
+    assert.match(sql.slice(marker - 100, marker), /schema_version/);
+    assert.ok(sql.indexOf('save_product_editor(') < marker);
+  }
 });

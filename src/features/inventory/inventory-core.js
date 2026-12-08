@@ -21,7 +21,7 @@
   function filterSkus({ skus, words, group, category, imageMode, productCategories, stockMode }) {
     const result = (skus || []).filter(sku => {
       if (group && sku.gcode.toLowerCase() !== group && sku.name.toLowerCase() !== group) return false;
-      if (category && !(productCategories.get(sku.g) || new Set()).has(category)) return false;
+      if (category && !(category instanceof Set ? [...category].some(id => (productCategories.get(sku.g) || new Set()).has(id)) : (productCategories.get(sku.g) || new Set()).has(category))) return false;
       if (imageMode === "no" && hasImage(sku.img)) return false;
       if (imageMode === "yes" && !hasImage(sku.img)) return false;
       if (imageMode === "dup" && !sku.isDup) return false;

@@ -45,7 +45,8 @@
 
     function fillCategories() {
       const d = data(), keep = st.cat;
-      cat.innerHTML = '<option value="">ทุกหมวดหมู่</option>' + (d.categories || []).map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join("");
+      const cats = d.categories || [];
+      cat.innerHTML = '<option value="">ทุกหมวดหมู่</option>' + cats.filter(c => !c.parent_id).map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>${cats.filter(x => x.parent_id === c.id).map(x => `<option value="${esc(x.id)}">　↳ ${esc(x.name)}</option>`).join("")}`).join("");
       cat.value = [...cat.options].some(o => o.value === keep) ? keep : ""; st.cat = cat.value;
     }
     function paintChips(list) {
@@ -56,7 +57,9 @@
     function apply(keepScroll) {
       const d = data(), list = live();
       st.words = PS.words(q.value);
-      let rows = IC.filterSkus({ skus: list, words: st.words, group: "", category: st.cat, imageMode: "", productCategories: d.productCategories || new Map(), stockMode: st.stock });
+      const selected = (d.categories || []).find(c => c.id === st.cat);
+      const category = selected && !selected.parent_id ? new Set([selected.id, ...(d.categories || []).filter(c => c.parent_id === selected.id).map(c => c.id)]) : st.cat;
+      let rows = IC.filterSkus({ skus: list, words: st.words, group: "", category, imageMode: "", productCategories: d.productCategories || new Map(), stockMode: st.stock });
       if (st.words.length && st.sort === "relevance") rows = PS.rank(rows, st.words);
       else if (st.sort === "name") rows = rows.slice().sort((a, b) => PS.compare(a, b));
       else if (st.sort === "stock-asc") rows = rows.slice().sort((a, b) => a.stock - b.stock || PS.compare(a, b));

@@ -1,7 +1,7 @@
 /* Data-health fixes for the product table (pure logic, no DOM, no network).
    Rules chosen by the shop owner:
      no cost         -> cost  = 80% of the selling price
-     no selling price-> price = cost + 30%
+     no selling price-> price = cost * (1 + configurable markup; default 30%)
    Cost is stored per BASE unit; a unit with ratio r sells r base units, so price = cost * r * 1.30. */
 (function (root) {
   "use strict";
@@ -10,7 +10,9 @@
 
   // sku: { id, code, name, v, cost, active, units: [{ id, n, r, p }] } -> { items, skipped, stats }
   function planFill(skus, opt = {}) {
-    const costRatio = opt.costRatio ?? 0.8, markup = opt.markup ?? 0.3;
+    const costRatio = opt.costRatio ?? 0.8;
+    const markup = opt.markupPct != null ? Number(opt.markupPct) / 100 : (opt.markup ?? 0.3);
+    if (!Number.isFinite(markup) || markup < 0 || markup > 5) throw new RangeError("เปอร์เซ็นต์กำไรต้องอยู่ระหว่าง 0 ถึง 500");
     const items = [], skipped = [];
     (skus || []).forEach(s => {
       if (s.active === false) return;                               // archived items are history only

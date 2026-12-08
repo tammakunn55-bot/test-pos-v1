@@ -1,4 +1,4 @@
-/* Full business-data backup and guarded transactional restore for schema 1.2.5.
+/* Full business-data backup and guarded transactional restore for schema 1.2.6.
    User/account records, settings, audit history and Storage binaries are intentionally excluded. */
 (function (global) {
   "use strict";
