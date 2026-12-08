@@ -10,7 +10,7 @@
         throw new Error("บันทึกคิวบิลในเครื่องไม่สำเร็จ (พื้นที่จัดเก็บอาจเต็ม) กรุณาสำรองข้อมูล/เพิ่มพื้นที่ก่อนลองใหม่");
       }
     };
-    return Object.freeze({
+    const queue = Object.freeze({
       enqueue(document) {
         if (!document || !document.cid) throw new Error("Queued document must have a client id");
         const pending = read("out");
@@ -39,7 +39,7 @@
           // Persist the recovery copy before removing the pending copy.
           write("fail", failed);
         }
-        this.ack(document.cid);
+        queue.ack(document.cid);   // ไม่ใช้ this: เรียกแบบแยกเมธอดก็ยังทำงานถูก
       },
       failed() { return read("fail"); },
       retryFailed(index) {
@@ -47,9 +47,6 @@
         const item = failed[index];
         if (!item || !item.doc || !item.doc.cid) return false;
         const pending = read("out");
-        // Two localStorage keys cannot be committed atomically. Persist the pending
-        // copy first; if removing the failed copy then fails, both copies may remain,
-        // but the shared CID keeps the server-side post idempotent and retry is safe.
         if (!pending.some(doc => doc && doc.cid === item.doc.cid)) {
           pending.push(item.doc);
           write("out", pending);
@@ -60,6 +57,7 @@
       },
       clearFailed() { write("fail", []); }
     });
+    return queue;
   };
   window.POSSyncQueue = Object.freeze({ create });
 })();

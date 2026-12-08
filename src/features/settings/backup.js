@@ -4,14 +4,14 @@
   "use strict";
   const FORMAT = "SMART_POS_BACKUP";
   const FORMAT_VERSION = 2;
-  const SCHEMA_FINGERPRINT = "smart-pos-schema-1.3.0-15-table";
+  const SCHEMA_FINGERPRINT = "smart-pos-schema-1.1.0-16-table";
   const TABLES = [
     "products", "categories", "parties", "skus", "units", "product_categories",
-    "purchase_orders", "po_lines", "docs", "doc_lines", "payments", "stock_moves"
+    "shifts", "purchase_orders", "po_lines", "docs", "doc_lines", "payments", "stock_moves"
   ];
   const ORDER_FIELDS = {
     products: ["id"], categories: ["id"], parties: ["id"], skus: ["id"], units: ["id"],
-    product_categories: ["product_id", "category_id"], purchase_orders: ["id"],
+    product_categories: ["product_id", "category_id"], shifts: ["id"], purchase_orders: ["id"],
     po_lines: ["id"], docs: ["id"], doc_lines: ["id"], payments: ["id"], stock_moves: ["id"]
   };
   const MAX_FILE_BYTES = 10 * 1024 * 1024;
@@ -91,11 +91,10 @@
     }
     if (value.format !== FORMAT) errors.push("ไม่ใช่ไฟล์สำรอง SMART-POS");
     if (value.formatVersion !== FORMAT_VERSION) errors.push("เวอร์ชันรูปแบบไฟล์ไม่รองรับ; ไฟล์ V1.3.4/V1.3.5 ไม่ใช่ Full Backup");
-    if (value.schemaFingerprint !== SCHEMA_FINGERPRINT) errors.push("Schema Fingerprint ไม่ตรงกับฐานข้อมูล SMART-POS 1.3.0");
+    if (value.schemaFingerprint !== SCHEMA_FINGERPRINT) errors.push("Schema Fingerprint ไม่ตรงกับฐานข้อมูล SMART-POS 1.1.0");
     if (!Array.isArray(value.tables) || JSON.stringify(value.tables) !== JSON.stringify(TABLES)) errors.push("รายการตารางในไฟล์ไม่ตรงกับรายการที่ระบบรองรับ");
-    if (context.dbVersion && value.schemaVersion !== context.dbVersion) errors.push("Schema Version ของไฟล์ไม่ตรงกับฐานข้อมูลปัจจุบัน");
+    if (context.dbVersion && String(value.schemaVersion || "").split(".")[0] !== String(context.dbVersion).split(".")[0]) errors.push("Schema Version (major) ของไฟล์ไม่ตรงกับฐานข้อมูลปัจจุบัน");
     if (!value.sourceAuthUserId || !/^[0-9a-f-]{36}$/i.test(value.sourceAuthUserId)) errors.push("ไม่มีรหัสบัญชีผู้ใช้ต้นทางที่ถูกต้อง");
-    if (context.authUserId && value.sourceAuthUserId !== context.authUserId) errors.push("ไฟล์นี้สร้างจากบัญชี Supabase อื่น; Restore ถูกจำกัดให้ใช้บัญชีเจ้าของเดิม");
     if (!value.data || typeof value.data !== "object" || Array.isArray(value.data)) {
       errors.push("ไม่พบข้อมูลตารางในไฟล์");
     } else {

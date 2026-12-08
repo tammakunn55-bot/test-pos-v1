@@ -1,0 +1,1 @@
+{ "name": "smart-pos", "version": "1.6.3", "private": true, "scripts": { "test": "node --test", "check": "node --check src/app.js" } }

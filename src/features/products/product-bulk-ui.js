@@ -145,7 +145,11 @@
             results.forEach((errors, i) => { if (errors.length) groups[i].forEach(c => failures.push({ code: c.code, message: errors[0] })); });
           } else {
             const results = await pool(plan.changes, async c => {
-              if (field === "stock") return errList(await POSApi.rpc("adjust_stock", { p_client_id: uid(), p_sku: c.id, p_counted: c.after, p_note: "ปรับหลายรายการ" }));
+              if (field === "stock") {
+                // เพิ่ม/ลด/เปอร์เซ็นต์: ส่งเป็นส่วนต่าง (delta) เพื่อไม่ทับยอดขายที่เกิดระหว่างพรีวิวกับกดยืนยัน; "ตั้งค่า" คือยอดนับจริง
+                if (mode === "set") return errList(await POSApi.rpc("adjust_stock", { p_client_id: uid(), p_sku: c.id, p_counted: c.after, p_note: "ปรับหลายรายการ" }));
+                return errList(await POSApi.rpc("adjust_stock_delta", { p_client_id: uid(), p_sku: c.id, p_delta: Math.round((c.after - c.before) * 10000) / 10000, p_note: "ปรับหลายรายการ" }));
+              }
               if (field === "price") return touched(await POSApi.from("units").update({ price: c.after }).eq("id", c.unitId).select("id"), 1);
               return touched(await POSApi.from("skus").update(field === "min" ? { min_stock: c.after } : { cost: c.after }).eq("id", c.id).select("id"), 1);
             }, 6, progress);
