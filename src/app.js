@@ -1,8 +1,4 @@
-# ซอร์สโค้ดฉบับแก้ไขสมบูรณ์ (`app.js`)
 
-สามารถคัดลอกโค้ดทั้งหมดในบล็อกด้านล่างนี้ไปวางทับไฟล์ `app.js` เดิมได้ทันที:
-
-```javascript
 "use strict";
 const APP_VER = window.POS_VERSION.app, DB_MAJOR = window.POS_VERSION.dbMajor;
 const POSClientInstance = POSClient.create({ supabaseLibrary: supabase, api: POSApi });
