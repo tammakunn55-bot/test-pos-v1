@@ -1,4 +1,3 @@
-
 "use strict";
 const APP_VER = window.POS_VERSION.app, DB_MAJOR = window.POS_VERSION.dbMajor;
 const POSClientInstance = POSClient.create({ supabaseLibrary: supabase, api: POSApi });
